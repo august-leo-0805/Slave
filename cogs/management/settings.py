@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -10,35 +11,94 @@ class Settings(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         base_path = Path(__file__).resolve().parents[2]
-        self.config_file = os.path.join(base_path, "data/config.json")
-        self.server_configs = {}
-        self.load_config()
+        data_dir = base_path / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
 
-    def load_config(self):
-        """설정 파일(JSON)을 로드합니다."""
-        if os.path.exists(self.config_file):
-            try:
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    self.server_configs = json.load(f)
-            except (json.JSONDecodeError, IOError):
-                self.server_configs = {}
-        else:
-            self.server_configs = {}
+        self.db_path = data_dir / "config.db"
+        self.legacy_json_path = data_dir / "config.json"
 
-    def save_config(self):
-        """현재 설정을 파일에 저장합니다."""
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self._init_db()
+        self._migrate_json_if_needed()
+
+    def cog_unload(self):
+        if self.conn:
+            self.conn.close()
+
+    def _init_db(self):
+        with self.conn:
+            self.conn.execute("PRAGMA journal_mode=WAL;")
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS guild_settings (
+                    guild_id TEXT PRIMARY KEY,
+                    server_name TEXT,
+                    owner_id INTEGER,
+                    owner_name TEXT,
+                    server_log_channel_id INTEGER,
+                    punish_log_channel_id INTEGER,
+                    ticket_log_channel_id INTEGER,
+                    command_channel_id INTEGER,
+                    ticket_panel_channel_id INTEGER,
+                    ticket_panel_msg_id INTEGER,
+                    ticket_count INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+
+    def _migrate_json_if_needed(self):
+        """기존 data/config.json이 있으면 DB로 1회 이관합니다."""
+        if not self.legacy_json_path.exists():
+            return
         try:
-            with open(self.config_file, 'w', encoding='utf-8') as f:
-                json.dump(self.server_configs, f, indent=4, ensure_ascii=False)
-        except Exception as e:
-            print(f"파일 저장 중 오류 발생: {e}")
+            with open(self.legacy_json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return
 
-    def get_server_data(self, guild):
-        """서버별 데이터 구조를 반환하며, 없을 경우 초기화합니다."""
+        if not isinstance(data, dict) or not data:
+            return
+
+        with self.conn:
+            for gid, cfg in data.items():
+                if not isinstance(cfg, dict):
+                    continue
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO guild_settings (
+                        guild_id, server_name, owner_id, owner_name,
+                        server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
+                        command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
+                        ticket_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(gid),
+                        cfg.get("server_name"),
+                        cfg.get("owner_id"),
+                        cfg.get("owner_name"),
+                        cfg.get("server_log_channel_id"),
+                        cfg.get("punish_log_channel_id"),
+                        cfg.get("ticket_log_channel_id"),
+                        cfg.get("command_channel_id"),
+                        cfg.get("ticket_panel_channel_id"),
+                        cfg.get("ticket_panel_msg_id"),
+                        int(cfg.get("ticket_count") or 0),
+                    ),
+                )
+
+        # 중복 이관 방지를 위해 백업 파일명으로 변경
+        backup_path = self.legacy_json_path.with_suffix(".json.bak")
+        if not backup_path.exists():
+            os.replace(self.legacy_json_path, backup_path)
+
+    def get_server_data(self, guild: discord.Guild) -> dict:
+        """서버별 데이터 딕셔너리를 반환하며, 없을 경우 DB에 초기화합니다."""
         gid = str(guild.id)
+        cur = self.conn.cursor()
+        row = cur.execute("SELECT * FROM guild_settings WHERE guild_id = ?", (gid,)).fetchone()
 
-        if gid not in self.server_configs:
-            self.server_configs[gid] = {
+        if row is None:
+            default_data = {
                 "server_name": guild.name,
                 "owner_id": guild.owner_id,
                 "owner_name": str(guild.owner),
@@ -48,25 +108,80 @@ class Settings(commands.Cog):
                 "command_channel_id": None,
                 "ticket_panel_channel_id": None,
                 "ticket_panel_msg_id": None,
-                "ticket_count": 0
-                }
-        else:
-            keys = ["ticket_panel_channel_id", "ticket_panel_msg_id", "ticket_count"]
-            for key in keys:
-                if key not in self.server_configs[gid]:
-                    self.server_configs[gid][key] = 0 if "count" in key else None
-            self.server_configs[gid]["server_name"] = guild.name
+                "ticket_count": 0,
+            }
+            with self.conn:
+                self.conn.execute(
+                    """
+                    INSERT INTO guild_settings (
+                        guild_id, server_name, owner_id, owner_name,
+                        server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
+                        command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
+                        ticket_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        gid,
+                        default_data["server_name"],
+                        default_data["owner_id"],
+                        default_data["owner_name"],
+                        default_data["server_log_channel_id"],
+                        default_data["punish_log_channel_id"],
+                        default_data["ticket_log_channel_id"],
+                        default_data["command_channel_id"],
+                        default_data["ticket_panel_channel_id"],
+                        default_data["ticket_panel_msg_id"],
+                        default_data["ticket_count"],
+                    ),
+                )
+            return default_data
 
-        self.save_config()
-        return self.server_configs[gid]
+        data = {k: row[k] for k in row.keys() if k != "guild_id"}
+        if data["server_name"] != guild.name:
+            data["server_name"] = guild.name
+            self.update_server_data(guild, {"server_name": guild.name})
+        return data
 
-    async def delete_ticket_panel(self, guild):
-        """저장된 티켓 패널 메시지를 물리적으로 삭제합니다."""
-        gid = str(guild.id)
-        config = self.server_configs.get(gid)
-        if not config:
+    def update_server_data(self, guild: discord.Guild, updates: dict):
+        """특정 컬럼들만 DB에 업데이트합니다."""
+        if not updates:
             return
 
+        gid = str(guild.id)
+        if self.conn.execute("SELECT 1 FROM guild_settings WHERE guild_id = ?", (gid,)).fetchone() is None:
+            self.get_server_data(guild)
+
+        set_clause = ", ".join(f"{col} = ?" for col in updates.keys())
+        params = list(updates.values()) + [gid]
+        with self.conn:
+            self.conn.execute(f"UPDATE guild_settings SET {set_clause} WHERE guild_id = ?", params)
+
+    def increment_ticket_count(self, guild: discord.Guild) -> int:
+        """티켓 번호를 원자적으로 1 증가시키고 새 번호를 반환합니다."""
+        gid = str(guild.id)
+        if self.conn.execute("SELECT 1 FROM guild_settings WHERE guild_id = ?", (gid,)).fetchone() is None:
+            self.get_server_data(guild)
+
+        with self.conn:
+            row = self.conn.execute(
+                """
+                UPDATE guild_settings
+                SET ticket_count = COALESCE(ticket_count, 0) + 1
+                WHERE guild_id = ?
+                RETURNING ticket_count
+                """,
+                (gid,),
+            ).fetchone()
+        return int(row["ticket_count"])
+
+    def delete_server_data(self, guild: discord.Guild):
+        """서버 설정을 DB에서 삭제합니다."""
+        with self.conn:
+            self.conn.execute("DELETE FROM guild_settings WHERE guild_id = ?", (str(guild.id),))
+
+    async def delete_ticket_panel(self, guild: discord.Guild):
+        """저장된 티켓 패널 메시지를 물리적으로 삭제합니다."""
+        config = self.get_server_data(guild)
         msg_id = config.get("ticket_panel_msg_id")
         chn_id = config.get("ticket_panel_channel_id")
 
@@ -86,92 +201,94 @@ class Settings(commands.Cog):
             except Exception as e:
                 print(f"패널 삭제 오류: {e}")
 
-    set_group = app_commands.Group(name="set", description="서버 설정을 구성합니다.", default_permissions=discord.Permissions(administrator=True))
+    set_group = app_commands.Group(
+        name="set",
+        description="서버 설정을 구성합니다.",
+        default_permissions=discord.Permissions(administrator=True),
+    )
 
     @set_group.command(name="log", description="로그 채널을 설정합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="server (서버 로그)", value="server"),
         app_commands.Choice(name="punish (처벌 로그)", value="punish"),
-        app_commands.Choice(name="ticket (티켓 로그)", value="ticket")
+        app_commands.Choice(name="ticket (티켓 로그)", value="ticket"),
     ])
     @app_commands.describe(target="설정할 로그 종류", channel="기록할 텍스트 채널 (생략 시 현재 채널)")
     async def set_log(self, interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
         log_map = {
             "server": "server_log_channel_id",
             "punish": "punish_log_channel_id",
-            "ticket": "ticket_log_channel_id"
-            }
-        gid = str(interaction.guild.id)
+            "ticket": "ticket_log_channel_id",
+        }
         self.get_server_data(interaction.guild)
-
         target_channel = channel or interaction.channel
-        self.server_configs[gid][log_map[target]] = target_channel.id
-        self.save_config()
+        self.update_server_data(interaction.guild, {log_map[target]: target_channel.id})
 
         embed = discord.Embed(
             title=f"✅ Log - {target.upper()} 채널 설정",
             description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.",
-            color=0x808080
-            )
+            color=0x808080,
+        )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @set_group.command(name="command", description="봇 명령어 전용 채널을 설정합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="bot (일반 봇 명령어)", value="bot"),
-        app_commands.Choice(name="ticket (티켓 패널 생성)", value="ticket")
+        app_commands.Choice(name="ticket (티켓 패널 생성)", value="ticket"),
     ])
     @app_commands.describe(target="설정할 명령어 카테고리", channel="사용할 텍스트 채널 (생략 시 현재 채널)")
     async def set_command(self, interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
-        gid = str(interaction.guild.id)
         self.get_server_data(interaction.guild)
         target_channel = channel or interaction.channel
 
         if target == "ticket":
-            ticket_cog = self.bot.get_cog('Ticket')
+            ticket_cog = self.bot.get_cog("Ticket")
             if ticket_cog:
                 await interaction.response.defer(ephemeral=True)
                 await self.delete_ticket_panel(interaction.guild)
                 panel_msg = await ticket_cog.send_ticket_panel(target_channel)
                 if panel_msg:
-                    self.server_configs[gid]["ticket_panel_channel_id"] = target_channel.id
-                    self.server_configs[gid]["ticket_panel_msg_id"] = panel_msg.id
-                    self.save_config()
+                    self.update_server_data(
+                        interaction.guild,
+                        {
+                            "ticket_panel_channel_id": target_channel.id,
+                            "ticket_panel_msg_id": panel_msg.id,
+                        },
+                    )
                     embed = discord.Embed(
                         title="✅ TICKET 채널 생성",
                         description=f"**TICKET** 채널이 {target_channel.mention}로 설정되었으며, 티켓 패널이 생성되었습니다.",
-                        color=0x808080
-                        )
-
+                        color=0x808080,
+                    )
                     return await interaction.followup.send(embed=embed)
                 else:
-                    embed=discord.Embed(description="❌ 티켓 패널 메시지 생성에 실패했습니다.", color=0x808080)
+                    embed = discord.Embed(description="❌ 티켓 패널 메시지 생성에 실패했습니다.", color=0x808080)
                     return await interaction.followup.send(embed=embed)
             else:
-                embed=discord.Embed(description="❌ Ticket Cog가 로드되지 않아 패널을 생성할 수 없습니다.", color=0x808080)
+                embed = discord.Embed(description="❌ Ticket Cog가 로드되지 않아 패널을 생성할 수 없습니다.", color=0x808080)
                 return await interaction.response.send_message(embed=embed, ephemeral=True)
-        cmd_map = {
-            "bot": "command_channel_id",
-            }
+
+        cmd_map = {"bot": "command_channel_id"}
         if target in cmd_map:
-            self.server_configs[gid][cmd_map[target]] = target_channel.id
-            self.save_config()
+            self.update_server_data(interaction.guild, {cmd_map[target]: target_channel.id})
             embed = discord.Embed(
                 title=f"✅ COMMAND - {target.upper()} 채널 설정",
                 description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.",
-                color=0x808080
-                )
+                color=0x808080,
+            )
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    # --- /reset 명령어 그룹 ---
-    reset_group = app_commands.Group(name="reset", description="서버 설정을 초기화합니다.", default_permissions=discord.Permissions(administrator=True))
+    reset_group = app_commands.Group(
+        name="reset",
+        description="서버 설정을 초기화합니다.",
+        default_permissions=discord.Permissions(administrator=True),
+    )
 
     @reset_group.command(name="all", description="서버의 모든 설정을 초기화합니다.")
     async def reset_all(self, interaction: discord.Interaction):
-        gid = str(interaction.guild.id)
         await interaction.response.defer(ephemeral=True)
         await self.delete_ticket_panel(interaction.guild)
-        self.server_configs.pop(gid, None)
-        self.save_config()
+        self.delete_server_data(interaction.guild)
 
         embed = discord.Embed(description="✅ 모든 설정이 초기화되었습니다.", color=0x808080)
         await interaction.followup.send(embed=embed)
@@ -180,18 +297,20 @@ class Settings(commands.Cog):
     @app_commands.choices(target=[
         app_commands.Choice(name="server", value="server"),
         app_commands.Choice(name="punish", value="punish"),
-        app_commands.Choice(name="ticket", value="ticket")
+        app_commands.Choice(name="ticket", value="ticket"),
     ])
     async def reset_log(self, interaction: discord.Interaction, target: str):
         log_map = {
             "server": "server_log_channel_id",
             "punish": "punish_log_channel_id",
-            "ticket": "ticket_log_channel_id"
-            }
-        gid = str(interaction.guild.id)
-        if gid in self.server_configs and target in log_map:
-            self.server_configs[gid][log_map[target]] = None
-            self.save_config()
+            "ticket": "ticket_log_channel_id",
+        }
+        cur = self.conn.execute(
+            "SELECT 1 FROM guild_settings WHERE guild_id = ?",
+            (str(interaction.guild.id),),
+        ).fetchone()
+        if cur and target in log_map:
+            self.update_server_data(interaction.guild, {log_map[target]: None})
             embed = discord.Embed(description=f"✅ **LOG -> {target.upper()}** 설정이 제거되었습니다.", color=0x808080)
         else:
             embed = discord.Embed(description="❌ 설정된 데이터가 없거나 올바르지 않습니다.", color=0x808080)
@@ -200,31 +319,36 @@ class Settings(commands.Cog):
     @reset_group.command(name="command", description="특정 명령어 채널 설정을 제거합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="bot", value="bot"),
-        app_commands.Choice(name="ticket", value="ticket")
+        app_commands.Choice(name="ticket", value="ticket"),
     ])
     async def reset_command(self, interaction: discord.Interaction, target: str):
-        gid = str(interaction.guild.id)
-        cmd_map = {
-            "bot": "command_channel_id",
-            }
-        if gid in self.server_configs:
+        cmd_map = {"bot": "command_channel_id"}
+        cur = self.conn.execute(
+            "SELECT 1 FROM guild_settings WHERE guild_id = ?",
+            (str(interaction.guild.id),),
+        ).fetchone()
+        if cur:
             if target == "ticket":
                 await interaction.response.defer(ephemeral=True)
                 await self.delete_ticket_panel(interaction.guild)
-                self.server_configs[gid]["ticket_panel_channel_id"] = None
-                self.server_configs[gid]["ticket_panel_msg_id"] = None
-                self.save_config()
+                self.update_server_data(
+                    interaction.guild,
+                    {
+                        "ticket_panel_channel_id": None,
+                        "ticket_panel_msg_id": None,
+                    },
+                )
                 embed = discord.Embed(description="✅ **COMMAND - TICKET** 설정 및 티켓 패널이 제거되었습니다.", color=0x808080)
                 return await interaction.followup.send(embed=embed)
             elif target in cmd_map:
-                self.server_configs[gid][cmd_map[target]] = None
-                self.save_config()
+                self.update_server_data(interaction.guild, {cmd_map[target]: None})
                 embed = discord.Embed(description=f"✅ **COMMAND - {target.upper()}** 설정이 제거되었습니다.", color=0x808080)
             else:
                 embed = discord.Embed(description="❌ 올바르지 않은 대상입니다.", color=0x808080)
         else:
             embed = discord.Embed(description="❌ 설정된 데이터가 없습니다.", color=0x808080)
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
 
 async def setup(bot):
     await bot.add_cog(Settings(bot))

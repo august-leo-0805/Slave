@@ -1,29 +1,37 @@
-import asyncio
+from datetime import datetime, timedelta, timezone
 import re
-from datetime import timedelta
-
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 
 class Moderation(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        # (guild_id, user_id, action_type) -> expires_at(datetime UTC)
+        self.voice_expirations: dict[tuple[int, int, str], datetime] = {}
+        self.voice_expiration_loop.start()
+
+    def cog_unload(self):
+        self.voice_expiration_loop.cancel()
 
     def parse_time(self, time_str: str):
         """시간 문자열(s, m, h, d)을 초 단위 정수로 변환합니다."""
         if not time_str:
             return None
-        if time_str.isdigit():
-            return int(time_str)
+        s = time_str.strip()
+        if s.isdigit():
+            val = int(s)
+            return val if val > 0 else None
 
-        match = re.match(r"(\d+)([smhd])", time_str.lower())
+        match = re.fullmatch(r"(\d+)([smhd])", s.lower())
         if not match:
             return None
 
         amount, unit = int(match.group(1)), match.group(2)
-        unit_map = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
+        if amount <= 0:
+            return None
+        unit_map = {"s": 1, "m": 60, "h": 3600, "d": 86400}
         return amount * unit_map[unit]
 
     async def check_channel(self, interaction: discord.Interaction) -> bool:
@@ -31,16 +39,54 @@ class Moderation(commands.Cog):
         if interaction.user.guild_permissions.administrator:
             return True
 
-        settings = self.bot.get_cog('Settings')
-        if settings:
+        settings = self.bot.get_cog("Settings")
+        if settings and interaction.guild:
             data = settings.get_server_data(interaction.guild)
             cmd_id = data.get("command_channel_id")
-            if cmd_id and interaction.channel.id != cmd_id:
+            if cmd_id and interaction.channel and interaction.channel.id != cmd_id:
                 await interaction.response.send_message(f"❌ 이 명령어는 지정된 명령어 채널(<#{cmd_id}>)에서만 사용할 수 있습니다.", ephemeral=True)
                 return False
         return True
 
-    # --- 처벌(Sanction) 명령어 ---
+    @tasks.loop(seconds=5)
+    async def voice_expiration_loop(self):
+        now = datetime.now(timezone.utc)
+        due_keys = [k for k, exp in self.voice_expirations.items() if now >= exp]
+
+        for key in due_keys:
+            self.voice_expirations.pop(key, None)
+            guild_id, user_id, action = key
+            guild = self.bot.get_guild(guild_id)
+            if not guild:
+                continue
+            member = guild.get_member(user_id)
+            if not member or not member.voice:
+                continue
+
+            logger = self.bot.get_cog("Logger")
+            try:
+                if action == "mute":
+                    await member.edit(mute=False, reason="음성 뮤트 시간 종료")
+                    if logger:
+                        embed = discord.Embed(
+                            description=f"🔊 {member.mention} 뮤트 해제 (시간 종료)",
+                            color=0x808080,
+                        )
+                        await logger.send_log(guild, embed, type="punish")
+                elif action == "deafen":
+                    await member.edit(deafen=False, reason="음성 헤드셋 차단 시간 종료")
+                    if logger:
+                        embed = discord.Embed(
+                            description=f"🔊 {member.mention} 헤드셋 차단 해제 (시간 종료)",
+                            color=0x808080,
+                        )
+                        await logger.send_log(guild, embed, type="punish")
+            except Exception:
+                pass
+
+    @voice_expiration_loop.before_loop
+    async def before_voice_expiration_loop(self):
+        await self.bot.wait_until_ready()
 
     @app_commands.command(name="mute", description="유저의 음성 마이크를 차단합니다.")
     @app_commands.describe(member="대상 유저", time="지속 시간 (예: 10s, 5m, 1h, 1d)")
@@ -54,28 +100,33 @@ class Moderation(commands.Cog):
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
         seconds = self.parse_time(time) if time else None
-        await member.edit(mute=True, reason=f"실행자: {interaction.user} ({time or '무기한'})")
+        if time and not seconds:
+            embed = discord.Embed(
+                description="❌ 올바른 시간 형식을 입력해주세요. (예: `10s`, `5m`, `1h`, `1d`)",
+                color=0x808080,
+            )
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        try:
+            await member.edit(mute=True, reason=f"실행자: {interaction.user} ({time or '무기한'})")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버의 음성을 수정할 권한이 없습니다.", ephemeral=True)
+
+        key = (interaction.guild.id, member.id, "mute")
+        if seconds:
+            self.voice_expirations[key] = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        else:
+            self.voice_expirations.pop(key, None)
 
         embed = discord.Embed(
             description=f"🔇 {member.mention} 마이크 차단 ({time or '무기한'})",
-            color=0x808080
-            )
+            color=0x808080,
+        )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
-
-        if seconds:
-            await asyncio.sleep(seconds)
-            if member.voice:
-                await member.edit(mute=False)
-                embed = discord.Embed(
-                    description=f"🔊 {member.mention} 뮤트 해제 (시간 종료)",
-                    color=0x808080
-                )
-                if logger:
-                    await logger.send_log(interaction.guild, embed, type="punish")
 
     @app_commands.command(name="unmute", description="유저의 음성 마이크 차단을 해제합니다.")
     @app_commands.describe(member="대상 유저")
@@ -88,14 +139,20 @@ class Moderation(commands.Cog):
             embed = discord.Embed(description="❌ 대상이 음성 채널에 없습니다.", color=0x808080)
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await member.edit(mute=False)
+        try:
+            await member.edit(mute=False, reason=f"실행자: {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버의 음성을 수정할 권한이 없습니다.", ephemeral=True)
+
+        self.voice_expirations.pop((interaction.guild.id, member.id, "mute"), None)
+
         embed = discord.Embed(
-            description=f"🔊 {member.mention} 마이크 차단 해제", 
-            color=0x808080
-            )
+            description=f"🔊 {member.mention} 마이크 차단 해제",
+            color=0x808080,
+        )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
 
@@ -111,28 +168,33 @@ class Moderation(commands.Cog):
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
         seconds = self.parse_time(time) if time else None
-        await member.edit(deafen=True, reason=f"실행자: {interaction.user} ({time or '무기한'})")
+        if time and not seconds:
+            embed = discord.Embed(
+                description="❌ 올바른 시간 형식을 입력해주세요. (예: `10s`, `5m`, `1h`, `1d`)",
+                color=0x808080,
+            )
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        try:
+            await member.edit(deafen=True, reason=f"실행자: {interaction.user} ({time or '무기한'})")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버의 헤드셋을 수정할 권한이 없습니다.", ephemeral=True)
+
+        key = (interaction.guild.id, member.id, "deafen")
+        if seconds:
+            self.voice_expirations[key] = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        else:
+            self.voice_expirations.pop(key, None)
 
         embed = discord.Embed(
             description=f"🔇 {member.mention} 헤드셋 차단 ({time or '무기한'})",
-            color=0x808080
-            )
+            color=0x808080,
+        )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
-
-        if seconds:
-            await asyncio.sleep(seconds)
-            if member.voice:
-                await member.edit(deafen=False)
-                log_embed = discord.Embed(
-                    description=f"🔊 {member.mention} 헤드셋 차단 해제 (시간 종료)",
-                    color=0x808080
-                    )
-                if logger:
-                    await logger.send_log(interaction.guild, log_embed, type="punish")
 
     @app_commands.command(name="undeafen", description="유저의 헤드셋 차단을 해제합니다.")
     @app_commands.describe(member="대상 유저")
@@ -145,11 +207,17 @@ class Moderation(commands.Cog):
             embed = discord.Embed(description="❌ 대상이 음성 채널에 없습니다.", color=0x808080)
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await member.edit(deafen=False)
+        try:
+            await member.edit(deafen=False, reason=f"실행자: {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버의 헤드셋을 수정할 권한이 없습니다.", ephemeral=True)
+
+        self.voice_expirations.pop((interaction.guild.id, member.id, "deafen"), None)
+
         embed = discord.Embed(description=f"🔊 {member.mention} 헤드셋 차단 해제", color=0x808080)
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
 
@@ -164,15 +232,19 @@ class Moderation(commands.Cog):
             embed = discord.Embed(description="❌ 대상이 음성 채널에 없습니다.", color=0x808080)
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await member.move_to(None, reason=f"실행자: {interaction.user}")
+        try:
+            await member.move_to(None, reason=f"실행자: {interaction.user} | {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버를 음성 채널에서 내보낼 권한이 없습니다.", ephemeral=True)
+
         embed = discord.Embed(
             title="👟 음성 강제 퇴장",
             description=f"{member.mention} 퇴장됨\n사유: {reason}",
-            color=0x808080
-            )
+            color=0x808080,
+        )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
 
@@ -187,8 +259,8 @@ class Moderation(commands.Cog):
         if not seconds:
             embed = discord.Embed(
                 description="❌ 올바른 시간 형식을 입력해주세요. (예: `10m`, `1h`, `1d`)",
-                color=0x808080
-                )
+                color=0x808080,
+            )
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
         try:
@@ -198,11 +270,11 @@ class Moderation(commands.Cog):
             embed = discord.Embed(
                 title="⏳ 타임아웃",
                 description=f"{member.mention} ({time})\n사유: {reason}",
-                color=0x808080
+                color=0x808080,
             )
             await interaction.response.send_message(embed=embed)
 
-            logger = self.bot.get_cog('Logger')
+            logger = self.bot.get_cog("Logger")
             if logger:
                 await logger.send_log(interaction.guild, embed, type="punish")
         except Exception as e:
@@ -219,7 +291,7 @@ class Moderation(commands.Cog):
         if not member.timed_out_until:
             embed = discord.Embed(
                 description=f"❌ {member.mention} 님은 현재 타임아웃 상태가 아닙니다.",
-                color=0x808080
+                color=0x808080,
             )
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -228,11 +300,11 @@ class Moderation(commands.Cog):
             embed = discord.Embed(
                 title="✅ 타임아웃 해제",
                 description=f"{member.mention} 님의 타임아웃이 해제되었습니다.",
-                color=0x808080
+                color=0x808080,
             )
             await interaction.response.send_message(embed=embed)
 
-            logger = self.bot.get_cog('Logger')
+            logger = self.bot.get_cog("Logger")
             if logger:
                 await logger.send_log(interaction.guild, embed, type="punish")
         except Exception as e:
@@ -246,15 +318,19 @@ class Moderation(commands.Cog):
         if not await self.check_channel(interaction):
             return
 
-        await member.kick(reason=f"실행자: {interaction.user} | {reason}")
+        try:
+            await member.kick(reason=f"실행자: {interaction.user} | {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버를 추방할 권한이 없습니다.", ephemeral=True)
+
         embed = discord.Embed(
             title="👞 추방 완료",
             description=f"{member.mention} 추방됨\n사유: {reason}",
-            color=0x808080
+            color=0x808080,
         )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
 
@@ -265,18 +341,22 @@ class Moderation(commands.Cog):
         if not await self.check_channel(interaction):
             return
 
-        await member.ban(
-            reason=f"실행자: {interaction.user} | {reason}",
-            delete_message_seconds=86400
-        )
+        try:
+            await member.ban(
+                reason=f"실행자: {interaction.user} | {reason}",
+                delete_message_seconds=86400,
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ 멤버를 차단할 권한이 없습니다.", ephemeral=True)
+
         embed = discord.Embed(
             title="🚫 차단 완료",
             description=f"{member.mention} 차단됨\n사유: {reason}",
-            color=0x808080
+            color=0x808080,
         )
         await interaction.response.send_message(embed=embed)
 
-        logger = self.bot.get_cog('Logger')
+        logger = self.bot.get_cog("Logger")
         if logger:
             await logger.send_log(interaction.guild, embed, type="punish")
 
@@ -287,20 +367,39 @@ class Moderation(commands.Cog):
         if not await self.check_channel(interaction):
             return
 
-        async for entry in interaction.guild.bans():
-            if user_spec in [str(entry.user.id), str(entry.user)]:
-                await interaction.guild.unban(entry.user)
-                embed = discord.Embed(
-                    title="✅ 차단 해제",
-                    description=f"{entry.user} 차단이 해제되었습니다.",
-                    color=0x808080
-                )
-                await interaction.response.send_message(embed=embed)
+        target_user = None
+        spec = user_spec.strip()
 
-                logger = self.bot.get_cog('Logger')
-                if logger:
-                    await logger.send_log(interaction.guild, embed, type="punish")
-                return
+        if spec.isdigit():
+            try:
+                ban_entry = await interaction.guild.fetch_ban(discord.Object(id=int(spec)))
+                target_user = ban_entry.user
+            except discord.NotFound:
+                target_user = None
+            except discord.Forbidden:
+                return await interaction.response.send_message("❌ 차단 목록을 조회할 권한이 없습니다.", ephemeral=True)
+        else:
+            try:
+                async for entry in interaction.guild.bans():
+                    if str(entry.user) == spec or entry.user.name == spec:
+                        target_user = entry.user
+                        break
+            except discord.Forbidden:
+                return await interaction.response.send_message("❌ 차단 목록을 조회할 권한이 없습니다.", ephemeral=True)
+
+        if target_user:
+            await interaction.guild.unban(target_user, reason=f"실행자: {interaction.user}")
+            embed = discord.Embed(
+                title="✅ 차단 해제",
+                description=f"{target_user} 차단이 해제되었습니다.",
+                color=0x808080,
+            )
+            await interaction.response.send_message(embed=embed)
+
+            logger = self.bot.get_cog("Logger")
+            if logger:
+                await logger.send_log(interaction.guild, embed, type="punish")
+            return
 
         embed = discord.Embed(description="❌ 차단 목록에서 찾을 수 없습니다.", color=0x808080)
         await interaction.response.send_message(embed=embed, ephemeral=True)
