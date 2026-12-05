@@ -5,9 +5,8 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from .cache import CacheManager
-
 load_dotenv()
+
 
 class PUBG(commands.Cog):
     def __init__(self, bot):
@@ -19,9 +18,11 @@ class PUBG(commands.Cog):
             "Accept": "application/vnd.api+json"
         }
         self.current_season = None
-        self.cache = CacheManager(self.bot)
-
         self.bot.loop.create_task(self.load_current_season())
+
+    @property
+    def cache(self):
+        return self.bot.get_cog("CacheManager")
 
     async def load_current_season(self):
         try:

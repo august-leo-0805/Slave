@@ -6,8 +6,6 @@ from discord.ext import commands
 from urllib.parse import quote
 from dotenv import load_dotenv
 
-from .cache import CacheManager
-
 load_dotenv()
 
 
@@ -18,7 +16,10 @@ class Valorant(commands.Cog):
         self.api_key = os.getenv("HENRIK_API_KEY")
         self.base_url = "https://api.henrikdev.xyz"
         self.headers = {"Authorization": self.api_key}
-        self.cache = CacheManager(self.bot)
+
+    @property
+    def cache(self):
+        return self.bot.get_cog("CacheManager")
 
     async def fetch_valorant_data(self, name: str, tag: str):
         """HenrikDev API를 호출하여 발로란트 프로필, MMR, 최근 5경기 상세 통계를 가져옵니다."""

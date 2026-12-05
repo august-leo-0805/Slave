@@ -7,16 +7,18 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from .cache import CacheManager
-
 load_dotenv()
+
 
 class Minecraft(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.api_key = os.getenv("MC_API_KEY")
         self.base_url = "https://mc-api.io"
-        self.cache=CacheManager(self.bot)
+
+    @property
+    def cache(self):
+        return self.bot.get_cog("CacheManager")
 
     async def fetch_user_data(self, username, edition):
         async with aiohttp.ClientSession() as session:

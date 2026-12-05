@@ -7,8 +7,6 @@ from discord.ext import commands
 from urllib.parse import quote
 from dotenv import load_dotenv
 
-from .cache import CacheManager
-
 load_dotenv()
 
 
@@ -22,7 +20,6 @@ class EternalReturn(commands.Cog):
             "accept": "application/json"
         }
         self.current_season = None
-        self.cache = CacheManager(self.bot)
 
         self.divisions = ["IV", "III", "II", "I"]
         self.tier_data = {
@@ -36,6 +33,10 @@ class EternalReturn(commands.Cog):
         }
 
         self.bot.loop.create_task(self.load_current_season())
+
+    @property
+    def cache(self):
+        return self.bot.get_cog("CacheManager")
 
     async def load_current_season(self):
         """API를 통해 현재 활성화된 시즌 ID를 가져옵니다."""

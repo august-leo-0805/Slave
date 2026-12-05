@@ -7,15 +7,13 @@ from discord.ext import commands
 from urllib.parse import quote
 from dotenv import load_dotenv
 
-from .cache import CacheManager
-
 load_dotenv()
+
 
 class LOL(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.api_key = os.getenv("RIOT_API_KEY")
-        self.cache=CacheManager(self.bot)
 
         self.platform_alias = {
             'kr': 'kr', 'jp': 'jp1', 'na': 'na1', 'euw': 'euw1', 'eune': 'eun1',
@@ -29,6 +27,10 @@ class LOL(commands.Cog):
             'euw1': 'europe', 'eun1': 'europe', 'tr1': 'europe', 'ru': 'europe',
             'oc1': 'sea', 'ph2': 'sea', 'sg2': 'sea', 'th2': 'sea', 'vn2': 'sea'
         }
+
+    @property
+    def cache(self):
+        return self.bot.get_cog("CacheManager")
 
     async def _request(self, session, base_url, endpoint):
         url = f"{base_url}{endpoint}"
