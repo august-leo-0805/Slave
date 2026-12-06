@@ -1,4 +1,3 @@
-import io
 import re
 import aiohttp
 import discord
@@ -22,12 +21,7 @@ class EmojiHelper(commands.Cog):
 
         try:
             webhooks = await channel.webhooks()
-            webhook = discord.utils.get(
-                webhooks, 
-                user=self.bot.user, 
-                name="EmojiEnlarger"
-            )
-
+            webhook = discord.utils.get(webhooks, user=self.bot.user, name="EmojiEnlarger")
             if not webhook:
                 webhook = await channel.create_webhook(name="EmojiEnlarger")
 
@@ -74,18 +68,19 @@ class EmojiHelper(commands.Cog):
 
     @app_commands.command(name="addemoji", description="새로운 커스텀 이모지를 등록합니다.")
     @app_commands.describe(name="등록할 이모지의 이름 (2~32자 영문/숫자/밑줄)", image="업로드할 이미지 파일", source="가져올 이모지 혹은 이미지 URL")
-    async def add_emoji(self, interaction: discord.Interaction, name: str, image: discord.Attachment = None,  source: str = None):
-        settings_cog = self.bot.get_cog('Settings')
+    async def add_emoji(self, interaction: discord.Interaction, name: str, image: discord.Attachment = None, source: str = None):
+        if not interaction.guild:
+            return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
+
+        settings_cog = self.bot.get_cog("Settings")
         if settings_cog:
             guild_data = settings_cog.get_server_data(interaction.guild)
             allowed_channel_id = guild_data.get("emoji_command_channel_id")
+            if allowed_channel_id and interaction.channel and interaction.channel.id != allowed_channel_id:
+                return await interaction.response.send_message(f"❌ 이 명령어는 지정된 명령어 채널(<#{allowed_channel_id}>)에서만 사용할 수 있습니다.", ephemeral=True)
 
-            if allowed_channel_id and interaction.channel.id != allowed_channel_id:
-                return await interaction.response.send_message(f"❌ 이 명령어는 지정된 명령어 채널(<#{allowed_channel_id}>)에서만 사용할 수 있습니다.", ephemeral=True)            
         if not re.fullmatch(r"^\w{2,32}$", name):
             return await interaction.response.send_message("❌ 이모지 이름은 2~32자의 영문, 숫자, 밑줄(_)만 가능합니다.", ephemeral=True)
-
-        target_url = ""
 
         if image:
             target_url = image.url
@@ -94,9 +89,9 @@ class EmojiHelper(commands.Cog):
             if emoji_match:
                 is_animated = bool(emoji_match.group(1))
                 ext = "gif" if is_animated else "png"
-                target_url = (f"https://cdn.discordapp.com/emojis/{emoji_match.group(3)}.{ext}")
+                target_url = f"https://cdn.discordapp.com/emojis/{emoji_match.group(3)}.{ext}"
             else:
-                target_url = source
+                target_url = source.strip()
         else:
             return await interaction.response.send_message("❌ 이미지 파일, URL, 또는 이모지를 입력해주세요.", ephemeral=True)
 
@@ -107,7 +102,8 @@ class EmojiHelper(commands.Cog):
                 if response.status != 200:
                     return await interaction.followup.send("❌ 이미지를 불러올 수 없습니다.")
 
-                if "image" not in response.content_type:
+                content_type = response.headers.get("Content-Type", "")
+                if "image" not in content_type.lower():
                     return await interaction.followup.send("❌ 올바른 이미지 파일 형식이 아닙니다.")
 
                 image_data = await response.read()
@@ -118,7 +114,7 @@ class EmojiHelper(commands.Cog):
                 embed = discord.Embed(
                     title="✅ 등록 완료!",
                     description=f"{new_emoji} (`:{name}:`)",
-                    color=0x808080
+                    color=0x808080,
                 )
                 await interaction.followup.send(embed=embed)
 
@@ -133,37 +129,37 @@ class EmojiHelper(commands.Cog):
     @app_commands.describe(name="삭제할 이모지 이름")
     @app_commands.default_permissions(administrator=True)
     async def delete_emoji(self, interaction: discord.Interaction, name: str):
-        # 1. 설정 채널 확인
-        settings_cog = self.bot.get_cog('Settings')
+        if not interaction.guild:
+            return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
+
+        settings_cog = self.bot.get_cog("Settings")
         if settings_cog:
             guild_data = settings_cog.get_server_data(interaction.guild)
             allowed_channel_id = guild_data.get("emoji_command_channel_id")
-
-            if allowed_channel_id and interaction.channel.id != allowed_channel_id:
+            if allowed_channel_id and interaction.channel and interaction.channel.id != allowed_channel_id:
                 return await interaction.response.send_message(f"❌ 이 명령어는 지정된 명령어 채널(<#{allowed_channel_id}>)에서만 사용할 수 있습니다.", ephemeral=True)
 
         emoji = discord.utils.get(interaction.guild.emojis, name=name)
-
         if not emoji:
             return await interaction.response.send_message(f"❌ `{name}` 이름을 가진 이모지를 찾을 수 없습니다.", ephemeral=True)
+        
         await interaction.response.defer()
 
         try:
             await emoji.delete(reason=f"{interaction.user}에 의한 이모지 삭제")
-            
             embed = discord.Embed(
                 title="🗑️ 삭제 완료",
                 description=f"이모지 `:{name}:` 가 성공적으로 삭제되었습니다.",
-                color=0x808080
+                color=0x808080,
             )
             await interaction.followup.send(embed=embed)
-
         except discord.Forbidden:
             await interaction.followup.send("❌ 봇에게 '이모지 관리' 권한이 없습니다.")
         except discord.HTTPException as e:
             await interaction.followup.send(f"❌ 삭제 실패: {e}")
         except Exception as e:
             await interaction.followup.send(f"❌ 오류 발생: {e}")
+
 
 async def setup(bot):
     await bot.add_cog(EmojiHelper(bot))
