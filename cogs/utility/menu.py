@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import random
 import sqlite3
+import time
 from typing import Optional
 import discord
 from discord import app_commands
@@ -27,6 +28,11 @@ CATEGORIES: dict[str, str] = {
 class Menu(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+
+        self.spam_window_seconds = 60
+        self.spam_threshold = 5
+        self.spam_candidates = ["하이디라오", "판다익스프레스", "편의점"]
+
         base_path = Path(__file__).resolve().parents[2]
         data_dir = base_path / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -44,9 +50,7 @@ class Menu(commands.Cog):
             self.conn.close()
 
     def _init_db(self):
-        col_defs = ",\n                    ".join(
-            f"{col} INTEGER NOT NULL DEFAULT 0" for col in CATEGORIES
-        )
+        col_defs = ",\n                    ".join(f"{col} INTEGER NOT NULL DEFAULT 0" for col in CATEGORIES)
         with self.conn:
             self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute(f"""
@@ -55,6 +59,45 @@ class Menu(commands.Cog):
                     {col_defs}
                 )
             """)
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS menu_usage_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    used_at REAL NOT NULL
+                )
+            """)
+            self.conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_menu_usage_logs_user_time
+                ON menu_usage_logs (user_id, used_at)
+            """)
+
+    def _record_and_check_spam(self, user_id: int, now: Optional[float] = None) -> tuple[bool, int]:
+        """사용 시각을 기록하고, 최근 설정된 시간 내 사용 횟수가 임계값 이상인지 반환합니다.
+        (현재 호출 포함 임계값 이상이면 True)
+        """
+        current_time = time.time() if now is None else now
+        cutoff = current_time - self.spam_window_seconds
+
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO menu_usage_logs (user_id, used_at) VALUES (?, ?)",
+                (user_id, current_time),
+            )
+            self.conn.execute(
+                "DELETE FROM menu_usage_logs WHERE used_at < ?",
+                (cutoff,),
+            )
+            row = self.conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM menu_usage_logs
+                WHERE user_id = ? AND used_at >= ?
+                """,
+                (user_id, cutoff),
+            ).fetchone()
+
+        count = int(row["cnt"]) if row else 0
+        return count >= self.spam_threshold, count
 
     def _set_menu_category(self, menu_name: str, column: str, enabled: bool = True):
         if column not in CATEGORIES:
@@ -122,6 +165,23 @@ class Menu(commands.Cog):
     @app_commands.command(name="menu", description="머먹을지 Slave가 추천해줍니다.")
     @app_commands.describe(category="추천받고 싶은 카테고리 (선택사항)")
     async def recommend_menu(self, interaction: discord.Interaction, category: Optional[str] = None):
+        is_spam, recent_count = self._record_and_check_spam(interaction.user.id)
+
+        if is_spam:
+            food = random.choice(self.spam_candidates)
+            window_minutes = self.spam_window_seconds // 60
+            window_label = f"{window_minutes}분" if self.spam_window_seconds % 60 == 0 else f"{self.spam_window_seconds}초"
+            candidates_text = " / ".join(self.spam_candidates)
+
+            embed = discord.Embed(
+                title="🍴 메뉴 추천 시스템",
+                description=f"{interaction.user.mention}님, 고민을 많이 하시네요.",
+                color=0x808080,
+            )
+            embed.add_field(name="저의 추천", value=f"✨ **{food}**", inline=False)
+            embed.set_footer(text=f"{window_label} 동안 {recent_count}번 돌리셨어요.")
+            return await interaction.response.send_message(embed=embed)
+
         target_list, display_category = self.get_menus_by_category(category)
 
         if not target_list:
