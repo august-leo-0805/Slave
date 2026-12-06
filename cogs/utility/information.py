@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import discord
 from discord import app_commands
@@ -8,61 +7,72 @@ from discord.ext import commands
 class Information(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-
         base_path = Path(__file__).resolve().parents[2]
-        self.slave_file = os.path.join(base_path, "data/slave_data.json")
-        with open(self.slave_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-            self.help_data = data['help']
-            self.credit_data = data['credit']
+        self.bot_file = base_path / "data" / "bot_data.json"
 
-    async def send_welcome_help(self, channel: discord.abc.Messageable):
+        self.help_data = {}
+        self.credit_data = {}
+
+        if self.bot_file.exists():
+            try:
+                with open(self.bot_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data.get("help"), dict):
+                    self.help_data.update(data["help"])
+                if isinstance(data.get("credit"), dict):
+                    self.credit_data.update(data["credit"])
+            except Exception as e:
+                print(f"⚠️ slave_data.json 로드 오류: {e}")
+
+    def help_embed(self) -> discord.Embed:
         data = self.help_data
+        avatar_url = self.bot.user.display_avatar.url if self.bot.user else None
 
         embed = discord.Embed(
-            title=f"👋 {data['name']} 입니다.",
-            description=f"{data['greeting']}{data['summary']}",
-            color=0x808080
+            title=f"👋 {data.get('name', 'Bot')} 입니다.",
+            description=f"{data.get('greeting', '')}{data.get('summary', '')}",
+            color=0x808080,
         )
 
         embed.add_field(name="🆔 명령어 방식", value="`슬래시(/) 명령어 기반`", inline=False)
+        embed.add_field(name="📖 도움말 명령어", value="`/help`", inline=False)
         embed.add_field(
-            name="📖 도움말 명령어",
-            value="`/help`",
-            inline=True
-        )
-        embed.add_field(
-            name="✨ 유틸리티", 
+            name="✨ 유틸리티",
             value=(
                 "`/choose` : 제시된 후보군 중 하나를 선택합니다.\n"
                 "`/menu` : 메뉴를 추천해줍니다.\n"
                 "`/kill` : 랜덤으로 마인크래프트 다잉 메시지를 출력합니다."
+                "`/github` : 깃허브 유저 정보를 조회합니다.\n"
             ),
-            inline=True
+            inline=False,
         )
         embed.add_field(
             name="🎮 게임 전적 조회",
             value=(
+                "`/er` : 이터널리턴 전적을 조회합니다.\n"
                 "`/lol` : 리그오브레전드 전적을 조회합니다.\n"
-                "`/pubg` : 배틀그라운드 전적을 조회합니다."
+                "`/mcuser` : 마인크래프트 유저 정보를 조회합니다.\n"
+                "`/mcserver` : 마인크래프트 서버 정보를 조회합니다.\n"
+                "`/pubg` : 배틀그라운드 전적을 조회합니다.\n"
+                "`/tft` : 전략적팀전투(롤체) 유저 정보를 조회합니다.\n"
+                "`/val` : 발로란트 유저 정보를 조회합니다.\n"
+
             ),
-            inline=True
+            inline=False,
         )
-        embed.add_field(
-            name="⚙️ 서버 관리",
-            value="상세 명령어는 `/help 카테고리:관리자`를 참고하세요.",
-            inline=False
-        )
+        embed.add_field(name="⚙️ 서버 관리", value="상세 명령어는 `/help is_admin:True`를 참고하세요.", inline=False)
 
-        embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-        embed.set_footer(text="상세 도움말은 /help를 입력하세요.", icon_url=self.bot.user.display_avatar.url)
-        await channel.send(embed=embed)
+        if avatar_url:
+            embed.set_thumbnail(url=avatar_url)
+            embed.set_footer(text="상세 도움말은 /help를 입력하세요.", icon_url=avatar_url)
 
-    async def send_admin_help(self, interaction: discord.Interaction):
+        return embed
+
+    def admin_help_embed(self) -> discord.Embed:
         embed = discord.Embed(
             title="🛠️ 서버 관리자 명령어 가이드",
             description="서버 관리 권한이 있는 멤버만 사용 가능한 명령어입니다.",
-            color=0x808080
+            color=0x808080,
         )
         embed.add_field(
             name="🔇 음성 제재",
@@ -71,7 +81,7 @@ class Information(commands.Cog):
                 "`/unmute [유저]` : 마이크 해제\n"
                 "`/vckick [유저] (사유)` : 음성 채널 강제 퇴장"
             ),
-            inline=False
+            inline=False,
         )
         embed.add_field(
             name="🔨 서버 제재",
@@ -81,7 +91,7 @@ class Information(commands.Cog):
                 "`/ban [유저] (사유)` : 서버 차단\n"
                 "`/unban [ID/닉네임]` : 차단 해제"
             ),
-            inline=False
+            inline=False,
         )
         embed.add_field(
             name="⚙️ 시스템 설정",
@@ -92,7 +102,7 @@ class Information(commands.Cog):
                 "`/reset command [bot/ticket]` : 명령어 채널 초기화\n"
                 "`/reset all` : 모든 설정 초기화"
             ),
-            inline=False
+            inline=False,
         )
         embed.add_field(
             name="🎫 티켓 시스템",
@@ -100,72 +110,70 @@ class Information(commands.Cog):
                 "`/open` : 티켓 열기\n"
                 "`/close` : 티켓 닫기 버튼 전송\n"
                 "`/answer` : 답변을 임베드로 전송"
-            ), 
+            ),
             inline=False,
         )
 
-        embed.set_thumbnail(url=self.bot.user.display_avatar.url)
         embed.set_footer(text="시간 단위: s(초), m(분), h(시간), d(일) | 예: 10m, 1d", icon_url=self.bot.user.display_avatar.url)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        return embed
+
+    async def send_help(self, target: discord.abc.Messageable | discord.Interaction, is_admin: bool = False, ephemeral: bool | None = None,):
+        embed = self.admin_help_embed() if is_admin else self.help_embed()
+        use_ephemeral = is_admin if ephemeral is None else ephemeral
+
+        if isinstance(target, discord.Interaction):
+            if target.response.is_done():
+                await target.followup.send(embed=embed, ephemeral=use_ephemeral)
+            else:
+                await target.response.send_message(embed=embed, ephemeral=use_ephemeral)
+        else:
+            await target.send(embed=embed)
+
 
     async def send_credit(self, interaction: discord.Interaction):
         data = self.credit_data
+        avatar_url = self.bot.user.display_avatar.url if self.bot.user else None
+
         embed = discord.Embed(
             title=f"Thanks for using {data['bot_name']}",
             description=f"{data['bot_name']}를 함께 만들어주신 분들입니다.",
-            color=0x808080
+            color=0x808080,
         )
         embed.add_field(
             name="👤 Developer",
-            value=f"[@{data['developer']}](https://github.com/{data['developer']})",
-            inline=False
+            value=f"[@{data['developer']}](mailto:{data['contact']})",
+            inline=False,
         )
         embed.add_field(name="🎨 Illustrator", value=f"@{data['illustrator']}", inline=False)
-        embed.add_field(name="🤝 Supporter", value=data['supporter'], inline=False)
-        embed.add_field(name="🔗 Source Code", value=f"[GitHub Repository](https://github.com/{data['repository']})", inline=False)
-        embed.add_field(name="📧 Contact", value=f"`{data['contact']}`", inline=False)
+        embed.add_field(name="🤝 Supporter", value=data["supporter"], inline=False)
 
-        embed.set_thumbnail(url=self.bot.user.display_avatar.url)
+        if avatar_url:
+            embed.set_thumbnail(url=avatar_url)
         embed.set_footer(text=f"© 2026 {data['developer']} All rights reserved.")
         await interaction.response.send_message(embed=embed)
 
     @commands.Cog.listener()
     async def on_guild_join(self, guild: discord.Guild):
-        system_cog = self.bot.get_cog('System')
-        channel = None
-        if system_cog:
-            channel = system_cog.get_log_channel(guild)
+        logger_cog = self.bot.get_cog("Logger")
+        channel = logger_cog.get_log_channel(guild, "general") if logger_cog else None
         if not channel:
             channel = guild.system_channel
-        if channel and channel.permissions_for(guild.me).send_messages:
-            await self.send_welcome_help(channel, "welcome")
+        if channel and guild.me and channel.permissions_for(guild.me).send_messages:
+            await self.send_help_message(channel)
 
-    # @app_commands.command(name="help", description="봇의 사용법과 명령어 가이드를 확인합니다.")
-    # @app_commands.choices(category=[
-    #     app_commands.Choice(name="일반 도움말", value="general"),
-    #     app_commands.Choice(name="관리자 가이드", value="admin")
-    # ])
-    # @app_commands.describe(category="조회할 도움말의 카테고리를 선택하세요.")
-    # async def help_command(self, interaction: discord.Interaction, category: str = "general"):
-    #     if category == "admin":
-    #         return await self.send_admin_help(interaction)
+    @app_commands.command(name="help", description="명령어가 궁금할때")
+    @app_commands.describe(is_admin="관리자 명령어 가이드 보기 여부")
+    async def help(self, interaction: discord.Interaction, is_admin: bool = False):
+        if is_admin and not interaction.user.guild_permissions.administrator:
+            return await interaction.response.send_message("❌ 관리자 명령어 가이드는 관리자만 확인할 수 있습니다.",ephemeral=True)
         
-    #     embed = discord.Embed(
-    #         title=f"👋 {self.help_data['name']} 입니다.",
-    #         description=f"{self.help_data['greeting']}{self.help_data['summary']}",
-    #         color=808080
-    #     )
-    #     embed.add_field(name="🆔 명령어 방식", value="`슬래시(/) 명령어 기반`", inline=False)
-    #     embed.add_field(name="📖 도움말", value="`/help`", inline=True)
-    #     embed.add_field(name="✨ 유틸리티", value="`/choose`, `/menu`, `/kill`", inline=True)
-    #     embed.add_field(name="🎮 전적 조회", value="`/lol`, `/pubg`", inline=True)
-    #     embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-    #     embed.set_footer(text="상세 도움말은 /help를 입력하세요.", icon_url=self.bot.user.display_avatar.url)
-    #     await interaction.response.send_message(embed=embed)
+        await self.send_help(interaction, is_admin=is_admin)
 
     @app_commands.command(name="credit", description="봇 개발에 도움을 주신 분들입니다.")
     async def credit(self, interaction: discord.Interaction):
         await self.send_credit(interaction)
+
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(Information(bot))

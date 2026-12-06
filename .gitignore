@@ -37,9 +37,16 @@ ENV/
 # Discord.py & Bot Logs
 *.log
 
-# Sever Channel & Data
-config.json
-tracking.json
+# SQLite Databases (keep menu.db, ignore other DBs and temp files)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+!menu.db
+!data/menu.db
+
+# Migration Backups
+*.json.bak
 
 # Mac OS
 .DS_Store
