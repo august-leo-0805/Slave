@@ -201,11 +201,7 @@ class Settings(commands.Cog):
             except Exception as e:
                 print(f"패널 삭제 오류: {e}")
 
-    set_group = app_commands.Group(
-        name="set",
-        description="서버 설정을 구성합니다.",
-        default_permissions=discord.Permissions(administrator=True),
-    )
+    set_group = app_commands.Group(name="set", description="서버 설정을 구성합니다.", default_permissions=discord.Permissions(administrator=True),)
 
     @set_group.command(name="log", description="로그 채널을 설정합니다.")
     @app_commands.choices(target=[
@@ -347,6 +343,47 @@ class Settings(commands.Cog):
                 embed = discord.Embed(description="❌ 올바르지 않은 대상입니다.", color=0x808080)
         else:
             embed = discord.Embed(description="❌ 설정된 데이터가 없습니다.", color=0x808080)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    def _format_channel(self, guild: discord.Guild, channel_id: int | None) -> str:
+        """저장된 채널 ID를 보기 좋은 문자열로 변환합니다."""
+        if not channel_id:
+            return "미설정"
+        channel = guild.get_channel(channel_id)
+        if channel:
+            return f"{channel.mention} (`{channel_id}`)"
+        return f"알 수 없는 채널 (`{channel_id}`)"
+
+    @app_commands.command(name="check", description="현재 서버에 DB로 저장된 채널 및 패널 설정을 확인합니다.")
+    @app_commands.default_permissions(administrator=True)
+    async def check_settings(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있는 명령어입니다.", ephemeral=True)
+            return
+
+        data = self.get_server_data(interaction.guild)
+
+        log_text = "\n".join([
+            f"• **서버 로그:** {self._format_channel(interaction.guild, data.get('server_log_channel_id'))}",
+            f"• **처벌 로그:** {self._format_channel(interaction.guild, data.get('punish_log_channel_id'))}",
+            f"• **티켓 로그:** {self._format_channel(interaction.guild, data.get('ticket_log_channel_id'))}",
+        ])
+
+        cmd_text = "\n".join([
+            f"• **일반 명령어 채널:** {self._format_channel(interaction.guild, data.get('command_channel_id'))}",
+            f"• **티켓 패널 채널:** {self._format_channel(interaction.guild, data.get('ticket_panel_channel_id'))}",
+            f"• **티켓 패널 메시지 ID:** `{data.get('ticket_panel_msg_id') or '미설정'}`",
+        ])
+
+        embed = discord.Embed(
+            title=f"📋 {interaction.guild.name} 채널 설정 현황",
+            description=f"DB 경로: `{self.db_path.resolve()}`",
+            color=0x808080,
+        )
+        embed.add_field(name="로그 채널", value=log_text, inline=False)
+        embed.add_field(name="명령어 및 패널 채널", value=cmd_text, inline=False)
+        embed.set_footer(text=f"Guild ID: {interaction.guild.id} | 누적 티켓: {data.get('ticket_count', 0)}")
+
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
