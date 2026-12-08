@@ -49,6 +49,13 @@ class Menu(commands.Cog):
         if self.conn:
             self.conn.close()
 
+    def _build_menu_embed(self, title: str, description: str, field_name: str, field_value: str, footer_text: str, color: int = 0x808080) -> discord.Embed:
+        """메뉴 추천용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=title, description=description, color=color)
+        embed.add_field(name=field_name, value=field_value, inline=False)
+        embed.set_footer(text=footer_text)
+        return embed
+
     def _init_db(self):
         col_defs = ",\n                    ".join(f"{col} INTEGER NOT NULL DEFAULT 0" for col in CATEGORIES)
         with self.conn:
@@ -171,15 +178,14 @@ class Menu(commands.Cog):
             food = random.choice(self.spam_candidates)
             window_minutes = self.spam_window_seconds // 60
             window_label = f"{window_minutes}분" if self.spam_window_seconds % 60 == 0 else f"{self.spam_window_seconds}초"
-            candidates_text = " / ".join(self.spam_candidates)
 
-            embed = discord.Embed(
+            embed = self._build_menu_embed(
                 title="🍴 메뉴 추천 시스템",
                 description=f"{interaction.user.mention}님, 고민을 많이 하시네요.",
-                color=0x808080,
+                field_name="오늘의 추천",
+                field_value=f"✨ **{food}**",
+                footer_text=f"{window_label} 동안 {recent_count}번 돌리셨어요.",
             )
-            embed.add_field(name="저의 추천", value=f"✨ **{food}**", inline=False)
-            embed.set_footer(text=f"{window_label} 동안 {recent_count}번 돌리셨어요.")
             return await interaction.response.send_message(embed=embed)
 
         target_list, display_category = self.get_menus_by_category(category)
@@ -188,13 +194,13 @@ class Menu(commands.Cog):
             return await interaction.response.send_message("❌ 추천할 메뉴 데이터가 없습니다.", ephemeral=True)
 
         food = random.choice(target_list)
-        embed = discord.Embed(
+        embed = self._build_menu_embed(
             title="🍴 메뉴 추천 시스템",
             description=f"{interaction.user.mention}님, **{display_category}** 카테고리에서 골라봤어요!",
-            color=0x808080,
+            field_name="오늘의 추천",
+            field_value=f"✨ **{food}**",
+            footer_text="팁: 메뉴 카테고리를 정하면, 더 정확한 결과를 얻을수 있어요",
         )
-        embed.add_field(name="오늘의 추천", value=f"✨ **{food}**", inline=False)
-        embed.set_footer(text="팁: 메뉴 카테고리를 정하면, 더 정확한 결과를 얻을수 있어요")
         await interaction.response.send_message(embed=embed)
 
 

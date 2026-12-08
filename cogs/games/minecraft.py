@@ -20,6 +20,44 @@ class Minecraft(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_user_embed(self, interaction: discord.Interaction, stats: dict) -> discord.Embed:
+        """마인크래프트 유저 조회용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"{stats['name']}'s MINECRAFT", color=0x808080)
+
+        embed.add_field(name="플랫폼", value=stats['platform'], inline=False)
+        embed.set_thumbnail(url=stats['favicon_render_url'])
+        embed.set_image(url=stats['skin_render_url'])
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
+    def _build_offline_server_embed(self, interaction: discord.Interaction, address: str) -> discord.Embed:
+        """오프라인 마인크래프트 서버용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"SERVER STATUS: {address}", color=0x808080)
+        embed.add_field(name="상태", value="🔴 오프라인 (서버가 닫혀있거나 응답이 없습니다)", inline=False)
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
+    def _build_online_server_embed(self, interaction: discord.Interaction, address: str, version: str, ping_str: str, players_online, players_max, motd: str, has_icon_file: bool) -> discord.Embed:
+        """온라인 마인크래프트 서버용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"SERVER STATUS: {address}", color=0x808080)
+
+        fields = [
+            {"name": "상태", "value": "🟢 온라인", "inline": True},
+            {"name": "버전", "value": version, "inline": True},
+            {"name": "응답 속도 (Ping)", "value": ping_str, "inline": True},
+            {"name": "플레이어", "value": f"{players_online} / {players_max}", "inline": False},
+            {"name": "설명 (MOTD)", "value": f"```{motd}```", "inline": False},
+        ]
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        if has_icon_file:
+            embed.set_thumbnail(url="attachment://server_icon.png")
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url,)
+        return embed
+
     async def fetch_user_data(self, username, edition):
         async with aiohttp.ClientSession() as session:
             url = f"{self.base_url}/profile/{username}/{edition}"
@@ -79,12 +117,7 @@ class Minecraft(commands.Cog):
             
             self.cache.set(cache_key, {"data": stats})
 
-        embed = discord.Embed(title=f"{stats['name']}'s MINECRAFT", color=0x808080)
-        embed.add_field(name="플랫폼", value=stats['platform'], inline=False)
-        embed.set_thumbnail(url=stats['favicon_render_url'])
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
-        embed.set_image(url=stats['skin_render_url'])
-
+        embed = self._build_user_embed(interaction=interaction, stats=stats)
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="mcserver", description="마인크래프트 서버의 상태, 인원, 버전 및 MOTD 정보를 조회합니다.")
@@ -112,9 +145,7 @@ class Minecraft(commands.Cog):
         is_online = data.get("online", False)
 
         if not is_online:
-            embed = discord.Embed(title=f"SERVER STATUS: {address}", color=0x808080)
-            embed.add_field(name="상태", value="🔴 오프라인 (서버가 닫혀있거나 응답이 없습니다)", inline=False)
-            embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+            embed = self._build_offline_server_embed(interaction=interaction, address=address)
             return await interaction.followup.send(embed=embed)
 
         version_raw = data.get("version", "알 수 없음")
@@ -147,18 +178,8 @@ class Minecraft(commands.Cog):
             except Exception:
                 pass
 
-        embed = discord.Embed(title=f"SERVER STATUS: {address}", color=0x808080)
-        embed.add_field(name="상태", value="🟢 온라인", inline=True)
-        embed.add_field(name="버전", value=version, inline=True)
-        embed.add_field(name="응답 속도 (Ping)", value=ping_str, inline=True)
-        embed.add_field(name="플레이어", value=f"{players_online} / {players_max}", inline=False)
-        embed.add_field(name="설명 (MOTD)", value=f"```{motd}```", inline=False)
+        embed = self._build_online_server_embed(interaction=interaction, address=address, version=version, ping_str=ping_str, players_online=players_online, players_max=players_max, motd=motd, has_icon_file=file is not None)
 
-        if file:
-            embed.set_thumbnail(url="attachment://server_icon.png")
-
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
-        
         if file:
             await interaction.followup.send(embed=embed, file=file)
         else:

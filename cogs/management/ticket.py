@@ -1,5 +1,4 @@
-import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -9,7 +8,7 @@ class TicketCloseView(discord.ui.View):
     def __init__(self, bot):
         super().__init__(timeout=None)
         self.bot = bot
-        self.auto_close_seconds=300.0
+        self.auto_close_seconds = 300.0
 
     @discord.ui.button(label="티켓 닫기 🔒", style=discord.ButtonStyle.danger, custom_id="close_ticket_btn")
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -54,10 +53,24 @@ class Ticket(commands.Cog):
         self.bot = bot
         # channel_id -> 마지막 활동 시각 (UTC)
         self.active_tickets: dict[int, datetime] = {}
+        self.auto_close_seconds = 300.0
         self.auto_close_loop.start()
 
     def cog_unload(self):
         self.auto_close_loop.cancel()
+
+    def _build_ticket_embed(self, description: str | None = None, title: str | None = None, color: int = 0x808080, fields: list[dict] | None = None, author_name: str | None = None, author_icon: str | None = None, image_url: str | None = None, footer_text: str | None = None, footer_icon: str | None = None) -> discord.Embed:
+        """티켓용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=title, description=description, color=color, timestamp=discord.utils.utcnow())
+        if author_name:
+            embed.set_author(name=author_name, icon_url=author_icon)
+        if image_url:
+            embed.set_image(url=image_url)
+        for field in fields or []:
+            embed.add_field(name=field["name"], value=field["value"], inline=field.get("inline", False))
+        if footer_text:
+            embed.set_footer(text=footer_text, icon_url=footer_icon)
+        return embed
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -77,7 +90,7 @@ class Ticket(commands.Cog):
         expired_ids = [
             ch_id
             for ch_id, last_active in self.active_tickets.items()
-            if (now - last_active).total_seconds() >= self.auto_close_loop
+            if (now - last_active).total_seconds() >= self.auto_close_seconds
         ]
 
         for ch_id in expired_ids:
@@ -123,16 +136,9 @@ class Ticket(commands.Cog):
                     pass
 
         if is_timeout:
-            embed = discord.Embed(
-                title="⚠️ 자동 종료",
-                description="**5분 동안 대화가 없어 티켓이 자동으로 종료되었습니다.**",
-                color=0x808080,
-            )
+            embed = self._build_ticket_embed(title="⚠️ 자동 종료", description="**5분 동안 대화가 없어 티켓이 자동으로 종료되었습니다.**")
         else:
-            embed = discord.Embed(
-                description="이 티켓은 종료되었습니다.",
-                color=0x808080,
-            )
+            embed = self._build_ticket_embed(description="이 티켓은 종료되었습니다.")
         try:
             await channel.send(embed=embed)
         except Exception:
@@ -150,31 +156,28 @@ class Ticket(commands.Cog):
         # 활동 시각 갱신
         self.active_tickets[message.channel.id] = datetime.now(timezone.utc)
 
-        embed = discord.Embed(
-            description=message.content or "(내용 없음)",
-            color=0x808080,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.set_author(
-            name=f"메시지: {message.author.display_name}",
-            icon_url=message.author.display_avatar.url,
-        )
-        embed.set_footer(text=f"채널: #{message.channel.name}")
-
+        fields = []
+        image_url = None
         if message.attachments:
             file_list = []
             has_image = False
             for attachment in message.attachments:
                 if attachment.filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) and not has_image:
-                    embed.set_image(url=attachment.url)
+                    image_url = attachment.url
                     has_image = True
                 file_list.append(f"📄 {attachment.filename} ({round(attachment.size / 1024, 1)} KB)")
 
-            embed.add_field(
-                name=f"첨부파일 ({len(message.attachments)}개)",
-                value="\n".join(file_list),
-                inline=False,
-            )
+            fields.append({"name": f"첨부파일 ({len(message.attachments)}개)", "value": "\n".join(file_list), "inline": False,})
+
+        embed = self._build_ticket_embed(
+            description=message.content or "(내용 없음)",
+            color=0x808080,
+            fields=fields,
+            author_name=f"메시지: {message.author.display_name}",
+            author_icon=message.author.display_avatar.url,
+            image_url=image_url,
+            footer_text=f"채널: #{message.channel.name}",
+        )
 
         logger = self.bot.get_cog("Logger")
         if logger:
@@ -203,25 +206,24 @@ class Ticket(commands.Cog):
 
         self.active_tickets[channel.id] = datetime.now(timezone.utc)
 
-        embed = discord.Embed(
+        embed = self._build_ticket_embed(
             title=f"**Ticket No. {current_count:04d}**",
             description=(
                 f"안녕하세요 {user.mention}님!\n"
                 "내용을 남겨 주시기 바랍니다.\n"
                 "5분 동안 내용을 작성하지 않을 경우, 티켓이 자동 종료 됩니다."
             ),
-            color=0x808080,
         )
         await channel.send(embed=embed)
 
-        log_embed = discord.Embed(
+        log_embed = self._build_ticket_embed(
             title="🎫 새 티켓 알림",
-            color=0x808080,
-            timestamp=datetime.now(timezone.utc),
+            fields=[
+                {"name": "티켓 번호", "value": f"#{current_count:04d}", "inline": True},
+                {"name": "생성자", "value": f"{user.mention} ({user.id})", "inline": True},
+                {"name": "채널", "value": channel.mention, "inline": False},
+            ],
         )
-        log_embed.add_field(name="티켓 번호", value=f"#{current_count:04d}", inline=True)
-        log_embed.add_field(name="생성자", value=f"{user.mention} ({user.id})", inline=True)
-        log_embed.add_field(name="채널", value=channel.mention, inline=False)
 
         logger = self.bot.get_cog("Logger")
         if logger:
@@ -230,11 +232,7 @@ class Ticket(commands.Cog):
         return channel
 
     async def send_ticket_panel(self, channel: discord.TextChannel):
-        embed = discord.Embed(
-            title="🎫 문의 및 신고",
-            description="문의 사항이나, 신고할 유저가 있으면 버튼을 눌러 티켓을 열어주세요",
-            color=0x808080,
-        )
+        embed = self._build_ticket_embed(title="🎫 문의 및 신고", description="문의 사항이나, 신고할 유저가 있으면 버튼을 눌러 티켓을 열어주세요")
         return await channel.send(embed=embed, view=TicketView(self.bot))
 
     @app_commands.command(name="open", description="수동으로 새로운 티켓을 생성합니다.")
@@ -243,10 +241,7 @@ class Ticket(commands.Cog):
         category = interaction.channel.category if interaction.channel else None
         try:
             channel = await self.open_ticket_logic(interaction.guild, interaction.user, category)
-            embed = discord.Embed(
-                description=f"✅ 티켓이 생성되었습니다: {channel.mention}",
-                color=0x808080,
-            )
+            embed = self._build_ticket_embed(description=f"✅ 티켓이 생성되었습니다: {channel.mention}")
             await interaction.followup.send(embed=embed, ephemeral=True)
         except discord.Forbidden:
             await interaction.followup.send("❌ 티켓 채널을 생성할 권한이 부족합니다.", ephemeral=True)
@@ -254,16 +249,10 @@ class Ticket(commands.Cog):
     @app_commands.command(name="close", description="현재 티켓 채널을 닫기 위한 버튼을 전송합니다.")
     async def close_ticket_cmd(self, interaction: discord.Interaction):
         if not interaction.channel or not interaction.channel.name.startswith("ticket-"):
-            embed = discord.Embed(
-                description="❌ 이 명령어는 티켓 채널에서만 사용할 수 있습니다.",
-                color=0x808080,
-            )
+            embed = self._build_ticket_embed(description="❌ 이 명령어는 티켓 채널에서만 사용할 수 있습니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        embed = discord.Embed(
-            description="아래 버튼을 누르면 티켓이 종료되고 관리자 전용 채널로 변경됩니다.",
-            color=0x808080,
-        )
+        embed = self._build_ticket_embed(description="아래 버튼을 누르면 티켓이 종료되고 관리자 전용 채널로 변경됩니다.")
         await interaction.response.send_message(embed=embed, view=TicketCloseView(self.bot))
 
     @app_commands.command(name="answer", description="특정 티켓 채널로 관리자 답변을 전송합니다.")
@@ -271,29 +260,21 @@ class Ticket(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     async def reply_ticket(self, interaction: discord.Interaction, target_channel: discord.TextChannel, content: str):
         if not (target_channel.name.startswith("ticket-") or target_channel.name.startswith("closed-")):
-            embed = discord.Embed(
-                description=f"❌ {target_channel.mention}은(는) 올바른 티켓 채널이 아닙니다.",
-                color=0x808080,
-            )
+            embed = self._build_ticket_embed(description=f"❌ {target_channel.mention}은(는) 올바른 티켓 채널이 아닙니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        embed = discord.Embed(
+        embed = self._build_ticket_embed(
             title="👤 관리자 답변",
             description=content,
-            color=0x808080,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.set_footer(
-            text=f"답변 작성자: {interaction.user.display_name}",
-            icon_url=interaction.user.display_avatar.url,
+            footer_text=f"답변 작성자: {interaction.user.display_name}",
+            footer_icon=interaction.user.display_avatar.url,
         )
 
         try:
             await target_channel.send(embed=embed)
-            confirm_embed = discord.Embed(
+            confirm_embed = self._build_ticket_embed(
                 title=f"✅ {target_channel.mention} 채널에 답변을 전송했습니다.",
                 description=content,
-                color=0x808080,
             )
             await interaction.response.send_message(embed=confirm_embed, ephemeral=True)
         except discord.Forbidden:

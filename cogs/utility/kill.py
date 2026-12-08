@@ -12,7 +12,9 @@ class Kill(commands.Cog):
         self.bot = bot
         base_path = Path(__file__).resolve().parents[2]
         self.dying_file = base_path / "data" / "dying_data.json"
-        
+        self.monsters = []
+        self.death_messages = []
+
         if self.dying_file.exists():
             try:
                 with open(self.dying_file, "r", encoding="utf-8") as f:
@@ -24,6 +26,10 @@ class Kill(commands.Cog):
                         self.death_messages = cmd_data["death_messages"]
             except Exception as e:
                 print(f"⚠️ dying_data.json 로드 오류: {e}")
+
+    def _build_kill_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """사망 사유 출력용 신형 임베드를 구성합니다."""
+        return discord.Embed(description=description, color=color)
 
     @app_commands.command(name="kill", description="대상 또는 본인의 사망 사유를 보여줍니다.")
     @app_commands.describe(target="사망 대상 (유저를 지목하거나 자유로운 텍스트 입력 가능)")
@@ -56,7 +62,7 @@ class Kill(commands.Cog):
         else:
             full_message = chosen_msg
 
-        embed = discord.Embed(description=f"[**{target_name}**]이(가) {full_message}", color=0x808080)
+        embed = self._build_kill_embed(description=f"[**{target_name}**]이(가) {full_message}")
         await interaction.response.send_message(embed=embed)
 
 

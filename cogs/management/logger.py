@@ -1,4 +1,3 @@
-from datetime import datetime
 import discord
 from discord.ext import commands
 
@@ -31,6 +30,20 @@ class Logger(commands.Cog):
 
         return content.replace("```", "`\u200b`\u200b` ")
 
+    def _build_log_embed(self, title: str | None = None, description: str | None = None, color: int = 0x808080, fields: list[dict] | None = None, author_name: str | None = None, author_icon: str | None = None, thumbnail_url: str | None = None, footer_text: str | None = None, footer_icon: str | None = None) -> discord.Embed:
+        """로그용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=title, description=description, color=color, timestamp=discord.utils.utcnow())
+
+        if author_name:
+            embed.set_author(name=author_name, icon_url=author_icon)
+        if thumbnail_url:
+            embed.set_thumbnail(url=thumbnail_url)
+        for field in fields or []:
+            embed.add_field(name=field["name"], value=field["value"], inline=field.get("inline", False))
+        if footer_text:
+            embed.set_footer(text=footer_text, icon_url=footer_icon)
+        return embed
+
     async def send_log(self, guild: discord.Guild, embed: discord.Embed, type: str = "general"):
         if not guild:
             return
@@ -38,7 +51,7 @@ class Logger(commands.Cog):
 
         if log_channel and log_channel.permissions_for(guild.me).send_messages:
             if not embed.timestamp:
-                embed.timestamp = datetime.now()
+                embed.timestamp = discord.utils.utcnow()
             try:
                 await log_channel.send(embed=embed)
             except Exception:
@@ -55,23 +68,23 @@ class Logger(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
-        embed = discord.Embed(
+        embed = self._build_log_embed(
             title="📥 멤버 입장",
             description=f"{member.mention} **{member}** 님이 입장했습니다.",
             color=0x808080,
+            thumbnail_url=member.display_avatar.url,
+            footer_text=f"ID: {member.id} | 총 멤버: {member.guild.member_count}명",
         )
-        embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_footer(text=f"ID: {member.id} | 총 멤버: {member.guild.member_count}명")
         await self.send_log(member.guild, embed)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
-        embed = discord.Embed(
+        embed = self._build_log_embed(
             title="📤 멤버 퇴장",
             description=f"**{member}** 님이 서버를 떠났습니다.",
             color=0x808080,
+            footer_text=f"ID: {member.id} | 남은 멤버: {member.guild.member_count}명",
         )
-        embed.set_footer(text=f"ID: {member.id} | 남은 멤버: {member.guild.member_count}명")
         await self.send_log(member.guild, embed)
 
     @commands.Cog.listener()
@@ -113,15 +126,17 @@ class Logger(commands.Cog):
             except Exception:
                 pass
 
-        embed = discord.Embed(
+        embed = self._build_log_embed(
             title="📝 메시지 수정됨",
             description=f"[메시지 바로가기](https://discord.com/channels/{payload.guild_id}/{payload.channel_id}/{payload.message_id})",
             color=0x808080,
+            author_name=author_name,
+            author_icon=author_icon,
+            fields=[
+                {"name": "수정 전", "value": f"```{before_content}```", "inline": False},
+                {"name": "수정 후", "value": f"```{self.escape_code_blocks(after_content)}```", "inline": False},
+            ],
         )
-        embed.set_author(name=author_name, icon_url=author_icon)
-        embed.add_field(name="수정 전", value=f"```{before_content}```", inline=False)
-        embed.add_field(name="수정 후", value=f"```{self.escape_code_blocks(after_content)}```", inline=False)
-
         await self.send_log(guild, embed)
 
     @commands.Cog.listener()
@@ -129,14 +144,14 @@ class Logger(commands.Cog):
         if message.author.bot or not message.guild:
             return
 
-        embed = discord.Embed(
+        embed = self._build_log_embed(
             title="🗑️ 메시지 삭제됨",
+            description=(
+                f"**작성자:** {message.author.mention}\n"
+                f"**채널:** {message.channel.mention}\n"
+                f"**내용:** ```{self.escape_code_blocks(message.content)}```"
+            ),
             color=0x808080,
-        )
-        embed.description = (
-            f"**작성자:** {message.author.mention}\n"
-            f"**채널:** {message.channel.mention}\n"
-            f"**내용:** ```{self.escape_code_blocks(message.content)}```"
         )
         await self.send_log(message.guild, embed)
 
@@ -156,7 +171,7 @@ class Logger(commands.Cog):
         else:
             return
 
-        embed = discord.Embed(description=desc, color=0x808080)
+        embed = self._build_log_embed(description=desc, color=0x808080)
         await self.send_log(member.guild, embed)
 
     @commands.Cog.listener()
@@ -167,44 +182,54 @@ class Logger(commands.Cog):
 
         for emoji_id, emoji in after_by_id.items():
             if emoji_id not in before_by_id:
-                embed = discord.Embed(
+                fields = []
+                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_create, emoji.id)
+                if user:
+                    fields.append({"name": "등록자", "value": f"{user.mention} ({user})", "inline": False})
+
+                embed = self._build_log_embed(
                     title="✨ 이모지 추가됨",
                     description=f"새로운 서버 이모지가 등록되었습니다.\n\n**이름:** `:{emoji.name}:`\n**ID:** {emoji.id}",
                     color=0x808080,
+                    thumbnail_url=emoji.url,
+                    fields=fields,
                 )
-                embed.set_thumbnail(url=emoji.url)
-                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_create, emoji.id)
-                if user:
-                    embed.add_field(name="등록자", value=f"{user.mention} ({user})", inline=False)
                 await self.send_log(guild, embed)
 
         for emoji_id, emoji in before_by_id.items():
             if emoji_id not in after_by_id:
-                embed = discord.Embed(
+                fields = []
+                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_delete, emoji.id)
+                if user:
+                    fields.append({"name": "삭제자", "value": f"{user.mention} ({user})", "inline": False})
+
+                embed = self._build_log_embed(
                     title="🗑️ 이모지 삭제됨",
                     description=f"서버 이모지가 삭제되었습니다.\n\n**이름:** `:{emoji.name}:`\n**ID:** {emoji.id}",
                     color=0x808080,
+                    thumbnail_url=emoji.url,
+                    fields=fields,
                 )
-                embed.set_thumbnail(url=emoji.url)
-                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_delete, emoji.id)
-                if user:
-                    embed.add_field(name="삭제자", value=f"{user.mention} ({user})", inline=False)
                 await self.send_log(guild, embed)
 
         for emoji_id, b_emoji in before_by_id.items():
             a_emoji = after_by_id.get(emoji_id)
             if a_emoji and b_emoji.name != a_emoji.name:
-                embed = discord.Embed(
+                fields = [
+                    {"name": "변경 전", "value": f"`:{b_emoji.name}:`", "inline": True},
+                    {"name": "변경 후", "value": f"`:{a_emoji.name}:`", "inline": True},
+                ]
+                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_update, a_emoji.id)
+                if user:
+                    fields.append({"name": "변경자", "value": f"{user.mention} ({user})", "inline": False})
+
+                embed = self._build_log_embed(
                     title="✏️ 이모지 이름 변경됨",
                     description="이모지 이름이 수정되었습니다.",
                     color=0x808080,
+                    thumbnail_url=a_emoji.url,
+                    fields=fields,
                 )
-                embed.set_thumbnail(url=a_emoji.url)
-                embed.add_field(name="변경 전", value=f"`:{b_emoji.name}:`", inline=True)
-                embed.add_field(name="변경 후", value=f"`:{a_emoji.name}:`", inline=True)
-                user = await self._find_audit_user(guild, discord.AuditLogAction.emoji_update, a_emoji.id)
-                if user:
-                    embed.add_field(name="변경자", value=f"{user.mention} ({user})", inline=False)
                 await self.send_log(guild, embed)
 
 

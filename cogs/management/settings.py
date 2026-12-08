@@ -26,6 +26,15 @@ class Settings(commands.Cog):
         if self.conn:
             self.conn.close()
 
+    def _build_setting_embed(self, description: str | None = None, title: str | None = None, color: int = 0x808080, fields: list[dict] | None = None, footer_text: str | None = None) -> discord.Embed:
+        """설정/초기화/현황 확인용 신형 임베드를 구성합니다."""
+        embed = discord.Embed( title=title, description=description, color=color, timestamp=discord.utils.utcnow())
+        for field in fields or []:
+            embed.add_field(name=field["name"], value=field["value"], inline=field.get("inline", False))
+        if footer_text:
+            embed.set_footer(text=footer_text)
+        return embed
+
     def _init_db(self):
         with self.conn:
             self.conn.execute("PRAGMA journal_mode=WAL;")
@@ -201,7 +210,7 @@ class Settings(commands.Cog):
             except Exception as e:
                 print(f"패널 삭제 오류: {e}")
 
-    set_group = app_commands.Group(name="set", description="서버 설정을 구성합니다.", default_permissions=discord.Permissions(administrator=True),)
+    set_group = app_commands.Group(name="set", description="서버 설정을 구성합니다.", default_permissions=discord.Permissions(administrator=True))
 
     @set_group.command(name="log", description="로그 채널을 설정합니다.")
     @app_commands.choices(target=[
@@ -220,11 +229,7 @@ class Settings(commands.Cog):
         target_channel = channel or interaction.channel
         self.update_server_data(interaction.guild, {log_map[target]: target_channel.id})
 
-        embed = discord.Embed(
-            title=f"✅ Log - {target.upper()} 채널 설정",
-            description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.",
-            color=0x808080,
-        )
+        embed = self._build_setting_embed(title=f"✅ Log - {target.upper()} 채널 설정", description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @set_group.command(name="command", description="봇 명령어 전용 채널을 설정합니다.")
@@ -251,27 +256,19 @@ class Settings(commands.Cog):
                             "ticket_panel_msg_id": panel_msg.id,
                         },
                     )
-                    embed = discord.Embed(
-                        title="✅ TICKET 채널 생성",
-                        description=f"**TICKET** 채널이 {target_channel.mention}로 설정되었으며, 티켓 패널이 생성되었습니다.",
-                        color=0x808080,
-                    )
+                    embed = self._build_setting_embed(title="✅ TICKET 채널 생성", description=f"**TICKET** 채널이 {target_channel.mention}로 설정되었으며, 티켓 패널이 생성되었습니다.")
                     return await interaction.followup.send(embed=embed)
                 else:
-                    embed = discord.Embed(description="❌ 티켓 패널 메시지 생성에 실패했습니다.", color=0x808080)
+                    embed = self._build_setting_embed(description="❌ 티켓 패널 메시지 생성에 실패했습니다.")
                     return await interaction.followup.send(embed=embed)
             else:
-                embed = discord.Embed(description="❌ Ticket Cog가 로드되지 않아 패널을 생성할 수 없습니다.", color=0x808080)
+                embed = self._build_setting_embed(description="❌ Ticket Cog가 로드되지 않아 패널을 생성할 수 없습니다.")
                 return await interaction.response.send_message(embed=embed, ephemeral=True)
 
         cmd_map = {"bot": "command_channel_id"}
         if target in cmd_map:
             self.update_server_data(interaction.guild, {cmd_map[target]: target_channel.id})
-            embed = discord.Embed(
-                title=f"✅ COMMAND - {target.upper()} 채널 설정",
-                description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.",
-                color=0x808080,
-            )
+            embed = self._build_setting_embed(title=f"✅ COMMAND - {target.upper()} 채널 설정", description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.")
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
     reset_group = app_commands.Group(
@@ -286,7 +283,7 @@ class Settings(commands.Cog):
         await self.delete_ticket_panel(interaction.guild)
         self.delete_server_data(interaction.guild)
 
-        embed = discord.Embed(description="✅ 모든 설정이 초기화되었습니다.", color=0x808080)
+        embed = self._build_setting_embed(description="✅ 모든 설정이 초기화되었습니다.")
         await interaction.followup.send(embed=embed)
 
     @reset_group.command(name="log", description="특정 로그 설정을 제거합니다.")
@@ -307,9 +304,9 @@ class Settings(commands.Cog):
         ).fetchone()
         if cur and target in log_map:
             self.update_server_data(interaction.guild, {log_map[target]: None})
-            embed = discord.Embed(description=f"✅ **LOG -> {target.upper()}** 설정이 제거되었습니다.", color=0x808080)
+            embed = self._build_setting_embed(description=f"✅ **LOG -> {target.upper()}** 설정이 제거되었습니다.")
         else:
-            embed = discord.Embed(description="❌ 설정된 데이터가 없거나 올바르지 않습니다.", color=0x808080)
+            embed = self._build_setting_embed(description="❌ 설정된 데이터가 없거나 올바르지 않습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @reset_group.command(name="command", description="특정 명령어 채널 설정을 제거합니다.")
@@ -334,15 +331,15 @@ class Settings(commands.Cog):
                         "ticket_panel_msg_id": None,
                     },
                 )
-                embed = discord.Embed(description="✅ **COMMAND - TICKET** 설정 및 티켓 패널이 제거되었습니다.", color=0x808080)
+                embed = self._build_setting_embed(description="✅ **COMMAND - TICKET** 설정 및 티켓 패널이 제거되었습니다.")
                 return await interaction.followup.send(embed=embed)
             elif target in cmd_map:
                 self.update_server_data(interaction.guild, {cmd_map[target]: None})
-                embed = discord.Embed(description=f"✅ **COMMAND - {target.upper()}** 설정이 제거되었습니다.", color=0x808080)
+                embed = self._build_setting_embed(description=f"✅ **COMMAND - {target.upper()}** 설정이 제거되었습니다.")
             else:
-                embed = discord.Embed(description="❌ 올바르지 않은 대상입니다.", color=0x808080)
+                embed = self._build_setting_embed(description="❌ 올바르지 않은 대상입니다.")
         else:
-            embed = discord.Embed(description="❌ 설정된 데이터가 없습니다.", color=0x808080)
+            embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     def _format_channel(self, guild: discord.Guild, channel_id: int | None) -> str:
@@ -375,15 +372,15 @@ class Settings(commands.Cog):
             f"• **티켓 패널 메시지 ID:** `{data.get('ticket_panel_msg_id') or '미설정'}`",
         ])
 
-        embed = discord.Embed(
+        embed = self._build_setting_embed(
             title=f"📋 {interaction.guild.name} 채널 설정 현황",
             description=f"DB 경로: `{self.db_path.resolve()}`",
-            color=0x808080,
+            fields=[
+                {"name": "로그 채널", "value": log_text, "inline": False},
+                {"name": "명령어 및 패널 채널", "value": cmd_text, "inline": False},
+            ],
+            footer_text=f"Guild ID: {interaction.guild.id} | 누적 티켓: {data.get('ticket_count', 0)}",
         )
-        embed.add_field(name="로그 채널", value=log_text, inline=False)
-        embed.add_field(name="명령어 및 패널 채널", value=cmd_text, inline=False)
-        embed.set_footer(text=f"Guild ID: {interaction.guild.id} | 누적 티켓: {data.get('ticket_count', 0)}")
-
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 

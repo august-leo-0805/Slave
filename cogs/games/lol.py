@@ -32,6 +32,51 @@ class LOL(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """안내/오류용 신형 임베드를 생성합니다."""
+        return discord.Embed(description=description,  color=color)
+
+    def _build_lol_profile_embed(self, interaction: discord.Interaction, riot_id: str, platform_code: str, ddragon_version: str, icon: int, data: dict) -> discord.Embed:
+        """LoL 전적 조회용 신형 임베드를 구성합니다."""
+        opgg_region = re.sub(r'\d+', '', platform_code)
+        encoded_id = quote(riot_id.replace('#', '-'))
+
+        embed = discord.Embed(title=f"{riot_id}'s LOL", color=0x808080)
+        embed.set_thumbnail(url=f"https://ddragon.leagueoflegends.com/cdn/{ddragon_version}/img/profileicon/{icon}.png")
+
+        s = data['solo']
+        s_total = s['w'] + s['l']
+        s_wr = round(s['w'] / s_total * 100, 1) if s_total > 0 else 0
+
+        f = data['flex']
+        f_total = f['w'] + f['l']
+        f_wr = round(f['w'] / f_total * 100, 1) if f_total > 0 else 0
+
+        fields = [
+            {"name": "🏆 솔로 랭크", "value": f"**{s['tier']}** | {s['lp']} LP\n{s['w']}승 {s['l']}패 ({s_wr}%)", "inline": False},
+            {"name": "⚔️ 자유 랭크", "value": f"**{f['tier']}** | {f['lp']} LP\n{f['w']}승 {f['l']}패 ({f_wr}%)", "inline": False}
+        ]
+
+        masteries = data.get('masteries', [])
+        if masteries:
+            m_text = "".join([f"{idx}. **{m['championName']}** (Lv.{m['level']})\n" for idx, m in enumerate(masteries, 1)])
+            fields.append({"name": "🔥 모스트 숙련도 TOP 3", "value": m_text, "inline": False})
+
+        recent_games = data.get('recent_games', [])
+        if recent_games:
+            wins = sum(1 for g in recent_games if g['win'])
+            losses = len(recent_games) - wins
+            r_text = "".join([f"{'🟢 승' if g['win'] else '🔴 패'} | **{g['champion']}** ({g['kills']}/{g['deaths']}/{g['assists']})\n" for g in recent_games])
+            fields.append({"name": f"📊 최근 5경기 ({wins}승 {losses}패)", "value": r_text, "inline": False})
+        
+        fields.append({"name": "🔗 상세 전적", "value": f"[전적 보러가기](https://www.op.gg/summoners/{opgg_region}/{encoded_id})", "inline": False})
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url,)
+        return embed
+
     async def _request(self, session, base_url, endpoint):
         url = f"{base_url}{endpoint}"
         headers = {"X-Riot-Token": self.api_key}
@@ -157,7 +202,7 @@ class LOL(commands.Cog):
         await interaction.response.defer()
 
         if "#" not in riot_id:
-            embed = discord.Embed(description="💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.", color=0x808080)
+            embed = self._build_notice_embed("💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.")
             return await interaction.followup.send(embed=embed, ephemeral=True)
 
         name, tag = riot_id.rsplit("#", 1)
@@ -166,7 +211,7 @@ class LOL(commands.Cog):
         platform_code = self.platform_alias.get(platform.lower(), platform.lower())
         if platform_code not in self.region_map:
             valid_list = ", ".join(self.platform_alias.keys())
-            embed = discord.Embed(description=f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`", color=0x808080)
+            embed = self._build_notice_embed(f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`")
             return await interaction.followup.send(embed=embed, ephemeral=True)
 
         cache_key = f"lol {platform_code} - {riot_id}"
@@ -189,7 +234,7 @@ class LOL(commands.Cog):
                 icon = raw_res.pop("icon")
                 data = raw_res
             except Exception:
-                embed = discord.Embed(description=f"❌ **{riot_id}** 소환사를 찾을 수 없습니다. (이름 및 태그 확인)", color=0x808080)
+                embed = self._build_notice_embed(f"❌ **{riot_id}** 소환사를 찾을 수 없습니다. (이름 및 태그 확인)")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             self.cache.set(cache_key, {
@@ -203,37 +248,7 @@ class LOL(commands.Cog):
         async with aiohttp.ClientSession() as session:
             ddragon_version = await self.get_latest_ddragon_version(session)
 
-        opgg_region = re.sub(r'\d+', '', platform_code)
-        encoded_id = quote(riot_id.replace('#', '-'))
-
-        embed = discord.Embed(title=f"{riot_id}'s LOL", color=0x808080)
-        embed.set_thumbnail(url=f"https://ddragon.leagueoflegends.com/cdn/{ddragon_version}/img/profileicon/{icon}.png")
-
-        s = data['solo']
-        s_total = s['w'] + s['l']
-        s_wr = round(s['w'] / s_total * 100, 1) if s_total > 0 else 0
-        embed.add_field(name="🏆 솔로 랭크", value=f"**{s['tier']}** | {s['lp']} LP\n{s['w']}승 {s['l']}패 ({s_wr}%)", inline=False)
-
-        f = data['flex']
-        f_total = f['w'] + f['l']
-        f_wr = round(f['w'] / f_total * 100, 1) if f_total > 0 else 0
-        embed.add_field(name="⚔️ 자유 랭크", value=f"**{f['tier']}** | {f['lp']} LP\n{f['w']}승 {f['l']}패 ({f_wr}%)", inline=False)
-
-        masteries = data.get('masteries', [])
-        if masteries:
-            m_text = "".join([f"{idx}. **{m['championName']}** (Lv.{m['level']})\n" for idx, m in enumerate(masteries, 1)])
-            embed.add_field(name="🔥 모스트 숙련도 TOP 3", value=m_text, inline=False)
-
-        recent_games = data.get('recent_games', [])
-        if recent_games:
-            wins = sum(1 for g in recent_games if g['win'])
-            losses = len(recent_games) - wins
-            r_text = "".join([f"{'🟢 승' if g['win'] else '🔴 패'} | **{g['champion']}** ({g['kills']}/{g['deaths']}/{g['assists']})\n" for g in recent_games])
-            embed.add_field(name=f"📊 최근 5경기 ({wins}승 {losses}패)", value=r_text, inline=False)
-
-        embed.add_field(name="🔗 상세 전적", value=f"[전적 보러가기](https://www.op.gg/summoners/{opgg_region}/{encoded_id})", inline=False)
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
-        
+        embed = self._build_lol_profile_embed(interaction=interaction, riot_id=riot_id, platform_code=platform_code, ddragon_version=ddragon_version, icon=icon, data=data)
         await interaction.followup.send(embed=embed)
 
 async def setup(bot):

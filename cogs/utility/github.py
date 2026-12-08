@@ -24,6 +24,47 @@ class GitHub(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_github_profile_embed(self, user_data: dict, top_repos: list) -> discord.Embed:
+        """GitHub 프로필 및 대표 레포지토리용 신형 임베드를 구성합니다."""
+        login = user_data["login"]
+        display_name = user_data.get("name")
+
+        if display_name and display_name.strip().lower() != login.lower():
+            name = f"@{login}({display_name})"
+        else:
+            name = f"@{login}"
+
+        embed = discord.Embed(
+            title=f"{name}'s GitHub",
+            url=user_data["html_url"],
+            description=user_data.get("bio") or "소개글 없음",
+            color=0x808080,
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.set_thumbnail(url=user_data["avatar_url"])
+
+        repo_lines = []
+        for idx, repo in enumerate(top_repos or [], start=1):
+            lang = repo.get("language") or "언어 미지정"
+            stars = repo.get("stargazers_count", 0)
+            desc = repo.get("description") or "설명 없음"
+            if len(desc) > 50:
+                desc = desc[:47] + "..."
+
+            repo_lines.append(f"**{idx}. [{repo['name']}]({repo['html_url']})** (`{lang}`) · ⭐ {stars:,}\n└ {desc}")
+
+        fields = [
+            {"name": "팔로워", "value": f"{user_data['followers']:,}명", "inline": True},
+            {"name": "팔로잉", "value": f"{user_data['following']:,}명", "inline": True},
+            {"name": "공개 레포", "value": f"{user_data['public_repos']:,}개", "inline": True},
+            {"name": "🏆 대표 레포지토리", "value": "\n".join(repo_lines) if repo_lines else "공개된 레포지토리가 없습니다.", "inline": False,},
+        ]
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        return embed
+
     async def fetch_github_data(self, username: str):
         encoded_user = quote(username.strip())
         async with aiohttp.ClientSession(headers=self.headers) as session:
@@ -81,43 +122,7 @@ class GitHub(commands.Cog):
                     },
                 )
 
-        login = user_data["login"]
-        display_name = user_data.get("name")
-
-        if display_name and display_name.strip().lower() != login.lower():
-            name = f"@{login}({display_name})"
-        else:
-            name = f"@{login}"
-
-        embed = discord.Embed(
-            title=f"{name}'s GitHub",
-            url=user_data["html_url"],
-            description=user_data.get("bio") or "소개글 없음",
-            color=0x808080,
-        )
-
-        embed.set_thumbnail(url=user_data["avatar_url"])
-
-        embed.add_field(name="팔로워", value=f"{user_data['followers']:,}명", inline=True)
-        embed.add_field(name="팔로잉", value=f"{user_data['following']:,}명", inline=True)
-        embed.add_field(name="공개 레포", value=f"{user_data['public_repos']:,}개", inline=True)
-
-        repo_lines = []
-        for idx, repo in enumerate(top_repos or [], start=1):
-            lang = repo.get("language") or "언어 미지정"
-            stars = repo.get("stargazers_count", 0)
-            desc = repo.get("description") or "설명 없음"
-            if len(desc) > 50:
-                desc = desc[:47] + "..."
-
-            repo_lines.append(f"**{idx}. [{repo['name']}]({repo['html_url']})** (`{lang}`) · ⭐ {stars:,}\n└ {desc}")
-
-        embed.add_field(
-            name="🏆 대표 레포지토리",
-            value="\n".join(repo_lines) if repo_lines else "공개된 레포지토리가 없습니다.",
-            inline=False,
-        )
-
+        embed = self._build_github_profile_embed(user_data=user_data, top_repos=top_repos)
         await interaction.followup.send(embed=embed)
 
 

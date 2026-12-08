@@ -36,6 +36,67 @@ class Steam(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """안내/오류용 신형 임베드를 생성합니다."""
+        return discord.Embed(description=description, color=color)
+
+    def _build_steam_user_embed(self, interaction: discord.Interaction, user_info: dict) -> discord.Embed:
+        """스팀 유저 프로필 조회용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"{user_info['persona_name']}'s STEAM", url=user_info["profile_url"], color=0x808080)
+
+        if user_info.get("avatar_full"):
+            embed.set_thumbnail(url=user_info["avatar_full"])
+
+        status_line = f"상태: **{user_info['status_text']}** | 레벨: **Lv.{user_info['level']}**"
+        if user_info.get("playing_game"):
+            status_line += f"\n🎮 현재 플레이 중: **{user_info['playing_game']}**"
+
+        recent_games = user_info.get("recent_games") or []
+        if recent_games:
+            recent_value = "\n".join([f"• **{g['name']}** — 최근 2주 {g['playtime_2weeks_h']}시간 / 총 {g['playtime_forever_h']}시간" for g in recent_games])
+        else:
+            recent_value = "최근 플레이 기록이 없거나 비공개입니다."
+
+        fields = [
+            {"name": "👤 프로필 정보", "value": status_line, "inline": False},
+            {"name": "🕹️ 최근 플레이 게임", "value": recent_value, "inline": False},
+            {"name": "🔗 프로필 링크", "value": f"[Steam 프로필 보기]({user_info['profile_url']})", "inline": False,},
+        ]
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
+    def _build_seasonal_sale_embed(self, interaction: discord.Interaction, sales: list[dict]) -> discord.Embed:
+        """스팀 시즌/테마 세일 일정용 신형 임베드를 구성합니다."""
+        active_sales = [item for item in sales if item["is_active"] and item["url"]]
+        if active_sales:
+            lines = [
+                f"🟢 **[{item['name']}]({item['url']})** 진행 중!\n"
+                f"└ [세일 페이지 바로가기]({item['url']}) (종료: `{item['end_label']}`)"
+                for item in active_sales
+            ]
+            embed = discord.Embed(title="🎉 STEAM SALE 진행 중", description="\n".join(lines), color=0x808080)
+        else:
+            lines = [
+                f"**{idx}. {item['name']}** — {item['status']}\n"
+                f"└ `{item['start_label']}` ~ `{item['end_label']}`"
+                for idx, item in enumerate(sales, start=1)
+            ]
+            embed = discord.Embed(title="📅 STEAM SALES SCHEDULE (KST)", description="\n".join(lines), color=0x808080)
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
+    def _build_featured_sales_embed(self, interaction: discord.Interaction, region: str, lines: list[str]) -> discord.Embed:
+        """스팀 단품 특가 할인용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"🏷️ STEAM SPECIALS ({region.upper()})", description="\n".join(lines), color=0x808080)
+        embed.add_field(name="🔗 더 많은 할인 보기", value=f"[스팀 전체 할인 페이지 바로가기]({self.store_base}/specials/?cc={region.lower()})", inline=False)
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
     def _ensure_sales_file(self):
         """세일 일정 JSON 파일이 없으면 빈 목록 파일을 생성합니다."""
         self.sales_file.parent.mkdir(parents=True, exist_ok=True)
@@ -242,7 +303,7 @@ class Steam(commands.Cog):
         await interaction.response.defer()
 
         if not self.api_key:
-            embed = discord.Embed(description="❌ `STEAM_API_KEY`가 설정되지 않았습니다.", color=0x808080)
+            embed = self._build_notice_embed("❌ `STEAM_API_KEY`가 설정되지 않았습니다.")
             return await interaction.followup.send(embed=embed, ephemeral=True)
 
         cache_key = f"steam user - {query.strip().lower()}"
@@ -252,49 +313,20 @@ class Steam(commands.Cog):
         if not user_info:
             user_info = await self.fetch_user_summary(query)
             if not user_info:
-                embed = discord.Embed(description=f"❌ **{query}** 스팀 유저를 찾을 수 없습니다. (프로필이 비공개일 수도 있습니다.)", color=0x808080)
+                embed = self._build_notice_embed(f"❌ **{query}** 스팀 유저를 찾을 수 없습니다. (프로필이 비공개일 수도 있습니다.)")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             if self.cache:
                 self.cache.set(cache_key, {"data": user_info})
 
-        embed = discord.Embed(
-            title=f"{user_info['persona_name']}'s STEAM",
-            url=user_info["profile_url"],
-            color=0x808080,
-        )
-        if user_info.get("avatar_full"):
-            embed.set_thumbnail(url=user_info["avatar_full"])
-
-        status_line = f"상태: **{user_info['status_text']}** | 레벨: **Lv.{user_info['level']}**"
-        if user_info.get("playing_game"):
-            status_line += f"\n🎮 현재 플레이 중: **{user_info['playing_game']}**"
-
-        embed.add_field(name="👤 프로필 정보", value=status_line, inline=False)
-
-        recent_games = user_info.get("recent_games") or []
-        if recent_games:
-            lines = [
-                f"• **{g['name']}** — 최근 2주 {g['playtime_2weeks_h']}시간 / 총 {g['playtime_forever_h']}시간"
-                for g in recent_games
-            ]
-            embed.add_field(name="🕹️ 최근 플레이 게임", value="\n".join(lines), inline=False)
-        else:
-            embed.add_field(name="🕹️ 최근 플레이 게임", value="최근 플레이 기록이 없거나 비공개입니다.", inline=False)
-
-        embed.add_field(
-            name="🔗 프로필 링크",
-            value=f"[Steam 프로필 보기]({user_info['profile_url']})",
-            inline=False,
-        )
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        embed = self._build_steam_user_embed(interaction=interaction, user_info=user_info)
         await interaction.followup.send(embed=embed)
 
     @steam_group.command(name="sale", description="스팀 할인 게임 또는 세일 일정을 조회합니다.")
     @app_commands.describe(
         mode="조회 유형 (기본값: 단품 특가 할인)",
         region="스토어 국가 코드 (단품 특가 조회 시 적용, 기본값: kr)",
-        force_update="캐시를 무시하고 강제 갱신 여부",
+        force_update="캐시를 무시하고 강제 갱신 여부"
     )
     @app_commands.choices(
         mode=[
@@ -307,32 +339,16 @@ class Steam(commands.Cog):
             app_commands.Choice(name="일본 (JPY)", value="jp"),
         ],
     )
-    async def steam_sale(self, interaction: discord.Interaction, mode: str = "deals", region: str = "kr",force_update: bool = False):
+    async def steam_sale(self, interaction: discord.Interaction, mode: str = "deals", region: str = "kr", force_update: bool = False):
         await interaction.response.defer()
 
         if mode == "seasonal":
             sales = self.load_seasonal_sales()
             if not sales:
-                embed = discord.Embed(description=f"❌ 세일 일정을 알 수 없습니다.", color=0x808080)
+                embed = self._build_notice_embed("❌ 세일 일정을 알 수 없습니다.")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
-            active_sales = [item for item in sales if item["is_active"] and item["url"]]
-            if active_sales:
-                lines = [
-                    f"🟢 **[{item['name']}]({item['url']})** 진행 중!\n"
-                    f"└ [세일 페이지 바로가기]({item['url']}) (종료: `{item['end_label']}`)"
-                    for item in active_sales
-                ]
-                embed = discord.Embed(title="🎉 STEAM SALE 진행 중", description="\n".join(lines), color=0x808080)
-            else:
-                lines = [
-                    f"**{idx}. {item['name']}** — {item['status']}\n"
-                    f"└ `{item['start_label']}` ~ `{item['end_label']}`"
-                    for idx, item in enumerate(sales, start=1)
-                ]
-                embed = discord.Embed(title="📅 STEAM SALES SCHEDULE (KST)", description="\n".join(lines), color=0x808080)
-
-            embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+            embed = self._build_seasonal_sale_embed(interaction=interaction, sales=sales)
             return await interaction.followup.send(embed=embed)
 
         cache_key = f"steam sale - {region.lower()}"
@@ -342,7 +358,7 @@ class Steam(commands.Cog):
         if not deals:
             deals = await self.fetch_featured_sales(cc=region.lower(), limit=5)
             if not deals:
-                embed = discord.Embed(description="❌ 현재 할인 정보를 불러오지 못했습니다.", color=0x808080)
+                embed = self._build_notice_embed("❌ 현재 할인 정보를 불러오지 못했습니다.")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             if self.cache:
@@ -358,15 +374,9 @@ class Steam(commands.Cog):
             lines.append(
                 f"**{idx}. [{item['name']}]({store_url})**"
                 f"└ ~~{orig_str}~~ → **{final_str}**(-{item['discount_percent']}%)"
-            )
+                )
 
-        embed = discord.Embed(
-            title=f"🏷️ STEAM SPECIALS ({region.upper()})",
-            description="\n".join(lines),
-            color=0x808080,
-        )
-        embed.add_field(name="🔗 더 많은 할인 보기", value=f"[스팀 전체 할인 페이지 바로가기]({self.store_base}/specials/?cc={region.lower()})", inline=False)
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        embed = self._build_featured_sales_embed(interaction=interaction, region=region, lines=lines)
         await interaction.followup.send(embed=embed)
 
 
