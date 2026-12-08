@@ -38,6 +38,68 @@ class EternalReturn(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """안내/오류용 신형 임베드를 생성합니다."""
+        embed = discord.Embed(description=description, color=color)
+        return embed
+
+    def _build_er_profile_embed(self, interaction: discord.Interaction, display_nickname: str, stat_data: dict, is_rank: bool) -> discord.Embed:
+        """이터널 리턴 전적 조회용 신형 임베드를 구성합니다."""
+        encoded_name = quote(display_nickname)
+
+        embed = discord.Embed(title=f"{display_nickname}'s ETERNAL RETURN", color=0x808080)
+
+        if is_rank:
+            tier = stat_data.get("tier", "Unranked")
+            mmr = stat_data.get("mmr", 0)
+            rank_num = stat_data.get("rank", 0)
+            mode_or_rank_field = {
+                "name": "⚔️ 스쿼드 랭크",
+                "value": f"**{tier}**\nMMR: {mmr} (순위: {rank_num}위)",
+                "inline": False,
+            }
+            stat_field_name = "📊 시즌 통계"
+            empty_msg = "이번 시즌 랭크 기록이 없습니다."
+        else:
+            mode_or_rank_field = {
+                "name": "🎮 게임 모드",
+                "value": "**일반전 (스쿼드)**",
+                "inline": False,
+            }
+            stat_field_name = "📊 일반전 통계"
+            empty_msg = "일반전 기록이 없습니다."
+
+        if stat_data and stat_data.get("games", 0) > 0:
+            stat_value = (
+                f"🎮 판수: **{stat_data['games']}판** (승리: {stat_data['wins']}회)\n"
+                f"🏆 승률: **{stat_data['top1']}%** | Top 3: **{stat_data['top3']}%**\n"
+                f"📈 평균 등수: **{stat_data['avg_rank']}위**\n"
+                f"⚔️ 평균 K/A: **{stat_data['kills']}** / **{stat_data['assistants']}**\n"
+                f"🦇 평균 야생동물: **{stat_data['hunts']}개**"
+            )
+        else:
+            stat_value = empty_msg
+
+        fields = [
+            mode_or_rank_field,
+            {
+                "name": stat_field_name,
+                "value": stat_value,
+                "inline": False,
+            },
+            {
+                "name": "🔗 상세 전적",
+                "value": f"[전적 보러가기](https://dak.gg/er/profile/{encoded_name})",
+                "inline": False,
+            },
+        ]
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
     async def load_current_season(self):
         """API를 통해 현재 활성화된 시즌 ID를 가져옵니다."""
         url = f"{self.base_url}/v2/data/Season"
@@ -208,18 +270,12 @@ class EternalReturn(commands.Cog):
             try:
                 fetched = await self.fetch_er_data(nickname, server)
                 if fetched == "AMBIGUOUS":
-                    embed = discord.Embed(
-                        description=f"⚠️ **{nickname}** 닉네임을 가진 유저가 여러 서버에 존재합니다.\n정확한 조회를 위해 서버(리전)를 지정해 주세요.",
-                        color=0x808080
-                    )
+                    embed = self._build_notice_embed(f"⚠️ **{nickname}** 닉네임을 가진 유저가 여러 서버에 존재합니다.\n정확한 조회를 위해 서버(리전)를 지정해 주세요.")
                     return await interaction.followup.send(embed=embed, ephemeral=True)
                 if not fetched:
                     raise Exception("데이터 없음")
             except Exception:
-                embed = discord.Embed(
-                    description=f"❌ **{nickname}** 유저를 찾을 수 없거나 데이터 조회를 실패했습니다.",
-                    color=0x808080
-                )
+                embed = self._build_notice_embed(f"❌ **{nickname}** 유저를 찾을 수 없거나 데이터 조회를 실패했습니다.")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             self.cache.set(cache_key, fetched)
@@ -229,36 +285,7 @@ class EternalReturn(commands.Cog):
         mode_key = "rank" if is_rank else "normal"
         st = cached_entry["data"].get(mode_key, {})
 
-        encoded_name = quote(display_nickname)
-        embed = discord.Embed(title=f"{display_nickname}'s ETERNAL RETURN", color=0x808080)
-
-        if is_rank:
-            tier = st.get("tier", "Unranked")
-            mmr = st.get("mmr", 0)
-            rank_num = st.get("rank", 0)
-            embed.add_field(name="⚔️ 스쿼드 랭크", value=f"**{tier}**\nMMR: {mmr} (순위: {rank_num}위)", inline=False)
-            stat_field_name = "📊 시즌 통계"
-            empty_msg = "이번 시즌 랭크 기록이 없습니다."
-        else:
-            embed.add_field(name="🎮 게임 모드", value="**일반전 (스쿼드)**", inline=False)
-            stat_field_name = "📊 일반전 통계"
-            empty_msg = "일반전 기록이 없습니다."
-
-        if st and st.get("games", 0) > 0:
-            stat_value = (
-                f"🎮 판수: **{st['games']}판** (승리: {st['wins']}회)\n"
-                f"🏆 승률: **{st['top1']}%** | Top 3: **{st['top3']}%**\n"
-                f"📈 평균 등수: **{st['avg_rank']}위**\n"
-                f"⚔️ 평균 K/A: **{st['kills']}** / **{st['assistants']}**\n"
-                f"🦇 평균 야생동물: **{st['hunts']}개**"
-            )
-        else:
-            stat_value = empty_msg
-
-        embed.add_field(name=stat_field_name, value=stat_value, inline=False)
-        embed.add_field(name="🔗 상세 전적", value=f"[전적 보러가기](https://dak.gg/er/profile/{encoded_name})", inline=False)
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
-
+        embed = self._build_er_profile_embed(interaction=interaction, display_nickname=display_nickname,stat_data=st,is_rank=is_rank)
         await interaction.followup.send(embed=embed)
 
 

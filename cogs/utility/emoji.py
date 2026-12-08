@@ -15,6 +15,10 @@ class EmojiHelper(commands.Cog):
     async def cog_unload(self):
         await self.session.close()
 
+    def _build_emoji_embed(self, title: str, description: str, color: int = 0x808080) -> discord.Embed:
+        """이모지 등록/삭제 알림용 신형 임베드를 구성합니다."""
+        return discord.Embed(title=title, description=description, color=color)
+
     async def get_webhook(self, channel):
         if channel.id in self.webhook_cache:
             return self.webhook_cache[channel.id]
@@ -111,11 +115,7 @@ class EmojiHelper(commands.Cog):
                     return await interaction.followup.send("❌ 파일 용량이 너무 큽니다 (256KB 제한).")
 
                 new_emoji = await interaction.guild.create_custom_emoji(name=name, image=image_data)
-                embed = discord.Embed(
-                    title="✅ 등록 완료!",
-                    description=f"{new_emoji} (`:{name}:`)",
-                    color=0x808080,
-                )
+                embed = self._build_emoji_embed(title="✅ 등록 완료!", description=f"{new_emoji} (`:{name}:`)")
                 await interaction.followup.send(embed=embed)
 
         except discord.Forbidden:
@@ -147,11 +147,7 @@ class EmojiHelper(commands.Cog):
 
         try:
             await emoji.delete(reason=f"{interaction.user}에 의한 이모지 삭제")
-            embed = discord.Embed(
-                title="🗑️ 삭제 완료",
-                description=f"이모지 `:{name}:` 가 성공적으로 삭제되었습니다.",
-                color=0x808080,
-            )
+            embed = self._build_emoji_embed(title="🗑️ 삭제 완료", description=f"이모지 `:{name}:` 가 성공적으로 삭제되었습니다.")
             await interaction.followup.send(embed=embed)
         except discord.Forbidden:
             await interaction.followup.send("❌ 봇에게 '이모지 관리' 권한이 없습니다.")

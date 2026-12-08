@@ -32,6 +32,38 @@ class TFT(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """안내/오류용 신형 임베드를 생성합니다."""
+        return discord.Embed(description=description, color=color)
+
+    def _build_tft_profile_embed(self, interaction: discord.Interaction, riot_id: str, platform_code: str, ddragon_version: str, icon: int, data: dict) -> discord.Embed:
+        """TFT 전적 조회용 신형 임베드를 구성합니다."""
+        opgg_region = re.sub(r'\d+', '', platform_code)
+        encoded_id = quote(riot_id.replace('#', '-'))
+
+        embed = discord.Embed(title=f"{riot_id}'s TFT", color=0x808080)
+        embed.set_thumbnail(url=f"https://ddragon.leagueoflegends.com/cdn/{ddragon_version}/img/profileicon/{icon}.png")
+
+        tft_ranked = data['ranked_tft']
+        t_total = tft_ranked['w'] + tft_ranked['l']
+        t_wr = round(tft_ranked['w'] / t_total * 100, 1) if t_total > 0 else 0
+
+        double_up = data['double_up']
+        d_total = double_up['w'] + double_up['l']
+        d_wr = round(double_up['w'] / d_total * 100, 1) if d_total > 0 else 0
+
+        fields = [
+            {"name": "랭크 게임", "value": f"**{tft_ranked['tier']}** | {tft_ranked['lp']} LP\n{tft_ranked['w']}승 {tft_ranked['l']}패 ({t_wr}%)", "inline": False},
+            {"name": "더블 업", "value": f"**{double_up['tier']}** | {double_up['lp']} LP\n{double_up['w']}승 {double_up['l']}패 ({d_wr}%)", "inline": False},
+            {"name": "🔗 상세 전적", "value": f"[전적 보러가기](https://www.op.gg/tft/summoners/{opgg_region}/{encoded_id})", "inline": False},
+        ]
+
+        for field in fields:
+            embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
+
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
     async def _request(self, session, base_url, endpoint):
         """기본 URL과 엔드포인트를 조합하여 요청을 보내고 JSON을 반환하는 공통 헬퍼 메서드"""
         url = f"{base_url}{endpoint}"
@@ -115,7 +147,7 @@ class TFT(commands.Cog):
         await interaction.response.defer()
 
         if "#" not in riot_id:
-            embed = discord.Embed(description="💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.", color=0x808080)
+            embed = self._build_notice_embed("💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.")
             return await interaction.followup.send(embed=embed, ephemeral=True)
 
         name, tag = riot_id.rsplit("#", 1)
@@ -124,7 +156,7 @@ class TFT(commands.Cog):
         platform_code = self.platform_alias.get(platform.lower(), platform.lower())
         if platform_code not in self.region_map:
             valid_list = ", ".join(self.platform_alias.keys())
-            embed = discord.Embed(description=f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`", color=0x808080)
+            embed = self._build_notice_embed(f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`")
             return await interaction.followup.send(embed=embed, ephemeral=True)
 
         cache_key = f"tft {platform_code} - {riot_id}"
@@ -147,7 +179,7 @@ class TFT(commands.Cog):
                 icon = raw_res.pop("icon")
                 data = raw_res
             except Exception:
-                embed = discord.Embed(description=f"❌ **{riot_id}** 소환사를 찾을 수 없습니다. (이름 및 태그 확인)", color=0x808080)
+                embed = self._build_notice_embed(f"❌ **{riot_id}** 소환사를 찾을 수 없습니다. (이름 및 태그 확인)")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             self.cache.set(cache_key, {
@@ -161,25 +193,8 @@ class TFT(commands.Cog):
         async with aiohttp.ClientSession() as session:
             ddragon_version = await self.get_latest_ddragon_version(session)
 
-        opgg_region = re.sub(r'\d+', '', platform_code)
-        encoded_id = quote(riot_id.replace('#', '-'))
+        embed = self._build_tft_profile_embed(interaction=interaction, riot_id=riot_id, platform_code=platform_code, ddragon_version=ddragon_version, icon=icon, data=data)
 
-        embed = discord.Embed(title=f"{riot_id}'s TFT", color=0x808080)
-        embed.set_thumbnail(url=f"https://ddragon.leagueoflegends.com/cdn/{ddragon_version}/img/profileicon/{icon}.png")
-
-        tft_ranked = data['ranked_tft']
-        t_total = tft_ranked['w'] + tft_ranked['l']
-        t_wr = round(tft_ranked['w'] / t_total * 100, 1) if t_total > 0 else 0
-        embed.add_field(name="랭크 게임", value=f"**{tft_ranked['tier']}** | {tft_ranked['lp']} LP\n{tft_ranked['w']}승 {tft_ranked['l']}패 ({t_wr}%)", inline=False)
-
-        double_up = data['double_up']
-        d_total = double_up['w'] + double_up['l']
-        d_wr = round(double_up['w'] / d_total * 100, 1) if d_total > 0 else 0
-        embed.add_field(name="더블 업", value=f"**{double_up['tier']}** | {double_up['lp']} LP\n{double_up['w']}승 {double_up['l']}패 ({d_wr}%)", inline=False)
-
-        embed.add_field(name="🔗 상세 전적", value=f"[전적 보러가기](https://www.op.gg/tft/summoners/{opgg_region}/{encoded_id})", inline=False)
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
-        
         await interaction.followup.send(embed=embed)
 
 async def setup(bot):
