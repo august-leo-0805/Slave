@@ -44,6 +44,8 @@ class Settings(commands.Cog):
                     server_name TEXT,
                     owner_id INTEGER,
                     owner_name TEXT,
+                    spam_filter_channel_id INTEGER,
+                    create_voice_channel_id INTEGER,
                     server_log_channel_id INTEGER,
                     punish_log_channel_id INTEGER,
                     ticket_log_channel_id INTEGER,
@@ -53,6 +55,14 @@ class Settings(commands.Cog):
                     ticket_count INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            existing_cols = {
+                row["name"]
+                for row in self.conn.execute("PRAGMA table_info(guild_settings)").fetchall()
+            }
+            if "spam_filter_channel_id" not in existing_cols:
+                self.conn.execute("ALTER TABLE guild_settings ADD COLUMN spam_filter_channel_id INTEGER")
+            if "create_voice_channel_id" not in existing_cols:
+                self.conn.execute("ALTER TABLE guild_settings ADD COLUMN create_voice_channel_id INTEGER")
 
     def _migrate_json_if_needed(self):
         """기존 data/config.json이 있으면 DB로 1회 이관합니다."""
@@ -75,16 +85,19 @@ class Settings(commands.Cog):
                     """
                     INSERT OR IGNORE INTO guild_settings (
                         guild_id, server_name, owner_id, owner_name,
+                        spam_filter_channel_id, create_voice_channel_id,
                         server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
                         command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
                         ticket_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(gid),
                         cfg.get("server_name"),
                         cfg.get("owner_id"),
                         cfg.get("owner_name"),
+                        cfg.get("spam_filter_channel_id"),
+                        cfg.get("create_voice_channel_id"),
                         cfg.get("server_log_channel_id"),
                         cfg.get("punish_log_channel_id"),
                         cfg.get("ticket_log_channel_id"),
@@ -95,7 +108,6 @@ class Settings(commands.Cog):
                     ),
                 )
 
-        # 중복 이관 방지를 위해 백업 파일명으로 변경
         backup_path = self.legacy_json_path.with_suffix(".json.bak")
         if not backup_path.exists():
             os.replace(self.legacy_json_path, backup_path)
@@ -111,6 +123,8 @@ class Settings(commands.Cog):
                 "server_name": guild.name,
                 "owner_id": guild.owner_id,
                 "owner_name": str(guild.owner),
+                "spam_filter_channel_id": None,
+                "create_voice_channel_id": None,
                 "server_log_channel_id": None,
                 "punish_log_channel_id": None,
                 "ticket_log_channel_id": None,
@@ -124,16 +138,19 @@ class Settings(commands.Cog):
                     """
                     INSERT INTO guild_settings (
                         guild_id, server_name, owner_id, owner_name,
+                        spam_filter_channel_id, create_voice_channel_id,
                         server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
                         command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
                         ticket_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         gid,
                         default_data["server_name"],
                         default_data["owner_id"],
                         default_data["owner_name"],
+                        default_data["spam_filter_channel_id"],
+                        default_data["create_voice_channel_id"],
                         default_data["server_log_channel_id"],
                         default_data["punish_log_channel_id"],
                         default_data["ticket_log_channel_id"],
@@ -271,11 +288,26 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(title=f"✅ COMMAND - {target.upper()} 채널 설정", description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.")
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    reset_group = app_commands.Group(
-        name="reset",
-        description="서버 설정을 초기화합니다.",
-        default_permissions=discord.Permissions(administrator=True),
-    )
+    @set_group.command(name="spam", description="스팸 필터 채널을 설정합니다.")
+    @app_commands.describe(channel="스팸을 감지할 텍스트 채널 (생략 시 현재 채널)")
+    async def set_spam(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
+        self.get_server_data(interaction.guild)
+        target_channel = channel or interaction.channel
+        self.update_server_data(interaction.guild, {"spam_filter_channel_id": target_channel.id})
+
+        embed = self._build_setting_embed(title="✅ SPAM FILTER 채널 설정", description=f"SPAM FILTER 채널이 {target_channel.mention}로 설정되었습니다.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @set_group.command(name="voice", description="음성 채널 생성(방 만들기)용 음성 채널을 설정합니다.")
+    @app_commands.describe(voice_channel="유저가 들어가면 방이 생성되는 대상 음성 채널")
+    async def set_voice(self, interaction: discord.Interaction, voice_channel: discord.VoiceChannel):
+        self.get_server_data(interaction.guild)
+        self.update_server_data(interaction.guild, {"create_voice_channel_id": voice_channel.id})
+
+        embed = self._build_setting_embed(title="✅ VOICE CREATOR 채널 설정", description=f"방 만들기 전용 음성 채널이 {voice_channel.mention} (`{voice_channel.id}`)로 지정되었습니다.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    reset_group = app_commands.Group(name="reset", description="서버 설정을 초기화합니다.", default_permissions=discord.Permissions(administrator=True))
 
     @reset_group.command(name="all", description="서버의 모든 설정을 초기화합니다.")
     async def reset_all(self, interaction: discord.Interaction):
@@ -342,6 +374,32 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @reset_group.command(name="spam", description="스팸 필터 채널 설정을 제거합니다.")
+    async def reset_spam(self, interaction: discord.Interaction):
+        cur = self.conn.execute(
+            "SELECT 1 FROM guild_settings WHERE guild_id = ?",
+            (str(interaction.guild.id),),
+        ).fetchone()
+        if cur:
+            self.update_server_data(interaction.guild, {"spam_filter_channel_id": None})
+            embed = self._build_setting_embed(description="✅ **SPAM FILTER** 설정이 제거되었습니다.")
+        else:
+            embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @reset_group.command(name="voice", description="음성 채널 생성 설정을 제거합니다.")
+    async def reset_voice(self, interaction: discord.Interaction):
+        cur = self.conn.execute(
+            "SELECT 1 FROM guild_settings WHERE guild_id = ?",
+            (str(interaction.guild.id),),
+        ).fetchone()
+        if cur:
+            self.update_server_data(interaction.guild, {"create_voice_channel_id": None})
+            embed = self._build_setting_embed(description="✅ **VOICE CREATOR** 설정이 제거되었습니다.")
+        else:
+            embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     def _format_channel(self, guild: discord.Guild, channel_id: int | None) -> str:
         """저장된 채널 ID를 보기 좋은 문자열로 변환합니다."""
         if not channel_id:
@@ -366,6 +424,11 @@ class Settings(commands.Cog):
             f"• **티켓 로그:** {self._format_channel(interaction.guild, data.get('ticket_log_channel_id'))}",
         ])
 
+        feature_text = "\n".join([
+            f"• **스팸 필터 채널:** {self._format_channel(interaction.guild, data.get('spam_filter_channel_id'))}",
+            f"• **음성 생성 채널:** {self._format_channel(interaction.guild, data.get('create_voice_channel_id'))}",
+        ])
+
         cmd_text = "\n".join([
             f"• **일반 명령어 채널:** {self._format_channel(interaction.guild, data.get('command_channel_id'))}",
             f"• **티켓 패널 채널:** {self._format_channel(interaction.guild, data.get('ticket_panel_channel_id'))}",
@@ -377,6 +440,7 @@ class Settings(commands.Cog):
             description=f"DB 경로: `{self.db_path.resolve()}`",
             fields=[
                 {"name": "로그 채널", "value": log_text, "inline": False},
+                {"name": "기능 채널", "value": feature_text, "inline": False},
                 {"name": "명령어 및 패널 채널", "value": cmd_text, "inline": False},
             ],
             footer_text=f"Guild ID: {interaction.guild.id} | 누적 티켓: {data.get('ticket_count', 0)}",
