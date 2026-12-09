@@ -1,0 +1,93 @@
+{
+  "sales": [
+    {
+      "name": "Steam Winter Sale 2026",
+      "start_pt": "2026-12-17 10:00",
+      "end_pt": "2027-01-04 10:00"
+    },
+    {
+      "name": "Steam Spring Sale 2027",
+      "start_pt": "2027-03-18 10:00",
+      "end_pt": "2027-03-25 10:00"
+    },
+    {
+      "name": "Steam Summer Sale 2027",
+      "start_pt": "2027-06-24 10:00",
+      "end_pt": "2027-07-08 10:00"
+    },
+    {
+      "name": "Steam Autumn Sale 2027",
+      "start_pt": "TBD",
+      "end_pt": "TBD"
+    }
+  ],
+  "theme": [
+    {
+      "name": "Desktop Companion Fest",
+      "start_pt": "2027-01-14 10:00",
+      "end_pt": "2027-01-18 10:00"
+    },
+    {
+      "name": "Shop Keeper Fest",
+      "start_pt": "2027-01-25 10:00",
+      "end_pt": "2027-02-01 10:00"
+    },
+    {
+      "name": "Sheep Fest",
+      "start_pt": "2027-02-04 10:00",
+      "end_pt": "2027-02-08 10:00"
+    },
+    {
+      "name": "Couch Co-Op Fest",
+      "start_pt": "2027-02-08 10:00",
+      "end_pt": "2027-02-15 10:00"
+    },
+    {
+      "name": "Rhythm Fest",
+      "start_pt": "2027-03-08 10:00",
+      "end_pt": "2027-03-15 10:00"
+    },
+    {
+      "name": "Dinos vs. Robots Fest",
+      "start_pt": "2027-03-29 10:00",
+      "end_pt": "2027-04-05 10:00"
+    },
+    {
+      "name": "Racing Fest",
+      "start_pt": "2027-04-12 10:00",
+      "end_pt": "2027-04-19 10:00"
+    },
+    {
+      "name": "Witch Fest",
+      "start_pt": "2027-04-22 10:00",
+      "end_pt": "2027-04-26 10:00"
+    },
+    {
+      "name": "Fighting Fest",
+      "start_pt": "2027-04-26 10:00",
+      "end_pt": "2027-05-03 10:00"
+    },
+    {
+      "name": "Real-Time Strategy Fest",
+      "start_pt": "2027-05-10 10:00",
+      "end_pt": "2027-05-17 10:00"
+    },
+    {
+      "name": "Mountaineering Fest",
+      "start_pt": "2027-05-31 10:00",
+      "end_pt": "2027-06-03 10:00"
+    }
+  ],
+  "next fest": [
+    {
+      "name": "Steam Next Fest: June 2027",
+      "start_pt": "2027-06-14 10:00",
+      "end_pt": "2027-06-21 10:00"
+    },
+    {
+      "name": "Steam Next Fest: October 2027",
+      "start_pt": "TBD",
+      "end_pt": "TBD"
+    }
+  ]
+}

@@ -25,7 +25,7 @@ class Steam(commands.Cog):
         self.session = aiohttp.ClientSession()
 
         base_path = Path(__file__).resolve().parents[2]
-        self.sales_file = base_path / "data" / "steam_seasonal_sale.json"
+        self.sales_file = base_path / "data" / "steam_events.json"
         self._ensure_sales_file()
 
     async def cog_unload(self):
@@ -37,12 +37,12 @@ class Steam(commands.Cog):
         return self.bot.get_cog("CacheManager")
 
     def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
-        """안내/오류용 신형 임베드를 생성합니다."""
+        """안내/오류용 임베드를 생성합니다."""
         return discord.Embed(description=description, color=color)
 
     def _build_steam_user_embed(self, interaction: discord.Interaction, user_info: dict) -> discord.Embed:
-        """스팀 유저 프로필 조회용 신형 임베드를 구성합니다."""
-        embed = discord.Embed(title=f"{user_info['persona_name']}'s STEAM", url=user_info["profile_url"], color=0x808080)
+        """스팀 유저 프로필 조회용 임베드를 구성합니다."""
+        embed = discord.Embed(title=f"{user_info['persona_name']}'s STEAM", color=0x808080)
 
         if user_info.get("avatar_full"):
             embed.set_thumbnail(url=user_info["avatar_full"])
@@ -53,14 +53,17 @@ class Steam(commands.Cog):
 
         recent_games = user_info.get("recent_games") or []
         if recent_games:
-            recent_value = "\n".join([f"• **{g['name']}** — 최근 2주 {g['playtime_2weeks_h']}시간 / 총 {g['playtime_forever_h']}시간" for g in recent_games])
+            recent_value = "\n".join([
+                f"• **{g['name']}** — 최근 2주 {g['playtime_2weeks_h']}시간 / 총 {g['playtime_forever_h']}시간"
+                for g in recent_games
+            ])
         else:
             recent_value = "최근 플레이 기록이 없거나 비공개입니다."
 
         fields = [
             {"name": "👤 프로필 정보", "value": status_line, "inline": False},
             {"name": "🕹️ 최근 플레이 게임", "value": recent_value, "inline": False},
-            {"name": "🔗 프로필 링크", "value": f"[Steam 프로필 보기]({user_info['profile_url']})", "inline": False,},
+            {"name": "🔗 프로필 링크", "value": f"[Steam 프로필 보기]({user_info['profile_url']})", "inline": False},
         ]
 
         for field in fields:
@@ -69,102 +72,193 @@ class Steam(commands.Cog):
         embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
-    def _build_seasonal_sale_embed(self, interaction: discord.Interaction, sales: list[dict]) -> discord.Embed:
-        """스팀 시즌/테마 세일 일정용 신형 임베드를 구성합니다."""
-        active_sales = [item for item in sales if item["is_active"] and item["url"]]
+    def _build_seasonal_sale_embed(self, interaction: discord.Interaction, sales: list[dict], filter_label: str = "전체 이벤트") -> discord.Embed:
+        """스팀 시즌/테마/Next Fest 일정용 임베드를 구성합니다."""
+        active_sales = [item for item in sales if item["is_active"]]
+
         if active_sales:
             lines = [
-                f"🟢 **[{item['name']}]({item['url']})** 진행 중!\n"
-                f"└ [세일 페이지 바로가기]({item['url']}) (종료: `{item['end_label']}`)"
+                (
+                    f"🟢 **[{item['category_label']}] "
+                    f"[{item['name']}]({self.store_base})** 진행 중!\n"
+                    f"└ [세일 페이지 바로가기]({self.store_base}) "
+                    f"(종료: `{item['end_label']}`)"
+                )
                 for item in active_sales
             ]
-            embed = discord.Embed(title="🎉 STEAM SALE 진행 중", description="\n".join(lines), color=0x808080)
+            embed = discord.Embed(
+                title=f"🎉 STEAM EVENT 진행 중 · {filter_label}",
+                description="\n".join(lines),
+                color=0x808080,
+            )
         else:
             lines = [
-                f"**{idx}. {item['name']}** — {item['status']}\n"
+                f"**{idx}. [{item['category_label']}] {item['name']}** — {item['status']}\n"
                 f"└ `{item['start_label']}` ~ `{item['end_label']}`"
                 for idx, item in enumerate(sales, start=1)
             ]
-            embed = discord.Embed(title="📅 STEAM SALES SCHEDULE (KST)", description="\n".join(lines), color=0x808080)
+            embed = discord.Embed(
+                title=f"📅 STEAM EVENTS SCHEDULE (KST) · {filter_label}",
+                description="\n".join(lines),
+                color=0x808080,
+            )
 
         embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
-    def _build_featured_sales_embed(self, interaction: discord.Interaction, region: str, lines: list[str]) -> discord.Embed:
-        """스팀 단품 특가 할인용 신형 임베드를 구성합니다."""
-        embed = discord.Embed(title=f"🏷️ STEAM SPECIALS ({region.upper()})", description="\n".join(lines), color=0x808080)
-        embed.add_field(name="🔗 더 많은 할인 보기", value=f"[스팀 전체 할인 페이지 바로가기]({self.store_base}/specials/?cc={region.lower()})", inline=False)
+    def _build_featured_sales_embed(
+        self,
+        interaction: discord.Interaction,
+        region: str,
+        lines: list[str],
+    ) -> discord.Embed:
+        """스팀 단품 특가 할인용 임베드를 구성합니다."""
+        embed = discord.Embed(
+            title=f"🏷️ STEAM SPECIALS ({region.upper()})",
+            description="\n".join(lines),
+            color=0x808080,
+        )
+        embed.add_field(
+            name="🔗 더 많은 할인 보기",
+            value=f"[스팀 전체 할인 페이지 바로가기]({self.store_base}/specials/?cc={region.lower()})",
+            inline=False,
+        )
         embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
     def _ensure_sales_file(self):
-        """세일 일정 JSON 파일이 없으면 빈 목록 파일을 생성합니다."""
+        """세일/이벤트 일정 JSON 파일이 없으면 기본 구조 파일을 생성합니다."""
         self.sales_file.parent.mkdir(parents=True, exist_ok=True)
         if not self.sales_file.exists():
+            default_data = {
+                "labels": {
+                    "categories": {
+                        "seasonal": "🍂 계절 할인",
+                        "fest": "🎪 테마 할인",
+                        "next_fest": "🎮 Next Fest",
+                    },
+                    "filters": {
+                        "all": "전체 이벤트",
+                        "seasonal": "계절 할인",
+                        "fest": "테마 할인",
+                        "next_fest": "Next Fest",
+                    },
+                },
+                "sales": [],
+                "theme": [],
+                "next fest": [],
+            }
             with open(self.sales_file, "w", encoding="utf-8") as f:
-                json.dump({"sales": []}, f, ensure_ascii=False, indent=2)
+                json.dump(default_data, f, ensure_ascii=False, indent=2)
 
-    def load_seasonal_sales(self) -> list[dict]:
-        """별도 JSON 파일에서 시즌/테마 세일 일정을 구분 없이 불러와 상태 정보를 계산합니다."""
+    def _get_labels_from_json(self, raw: dict) -> tuple[dict[str, str], dict[str, str]]:
+        """JSON의 labels 항목에서 카테고리/필터 라벨을 읽어옵니다."""
+        labels_obj = raw.get("labels") if isinstance(raw.get("labels"), dict) else {}
+
+        raw_categories = labels_obj.get("categories") if isinstance(labels_obj.get("categories"), dict) else {}
+        category_labels = {
+            "seasonal": str(raw_categories.get("seasonal") or "계절 할인").strip(),
+            "fest": str(raw_categories.get("fest") or "테마 할인").strip(),
+            "next_fest": str(raw_categories.get("next_fest") or "Next Fest").strip(),
+        }
+
+        raw_filters = labels_obj.get("filters") if isinstance(labels_obj.get("filters"), dict) else {}
+        filter_titles = {
+            "all": str(raw_filters.get("all") or "전체 이벤트").strip(),
+            "seasonal": str(raw_filters.get("seasonal") or "계절 할인").strip(),
+            "fest": str(raw_filters.get("fest") or "테마 할인").strip(),
+            "next_fest": str(raw_filters.get("next_fest") or "Next Fest").strip(),
+        }
+
+        return category_labels, filter_titles
+
+    def load_seasonal_sales(self) -> tuple[list[dict], dict[str, str]]:
+        """JSON 파일에서 계절 할인(sales), 테마 할인(theme), Next Fest(next fest) 일정을 불러옵니다."""
+        fallback_filters = {
+            "all": "전체 이벤트",
+            "seasonal": "계절 할인",
+            "fest": "테마 할인",
+            "next_fest": "Next Fest",
+        }
         self._ensure_sales_file()
         try:
             with open(self.sales_file, "r", encoding="utf-8") as f:
                 raw = json.load(f)
         except (json.JSONDecodeError, OSError) as e:
             print(f"⚠️ {self.sales_file.name} 로드 오류: {e}")
-            return []
+            return [], fallback_filters
 
-        items = raw.get("sales") if isinstance(raw, dict) else raw
-        if not isinstance(items, list):
-            return []
+        if not isinstance(raw, dict):
+            return [], fallback_filters
 
+        category_labels, filter_titles = self._get_labels_from_json(raw)
         now = datetime.now(KST)
         parsed = []
 
-        for entry in items:
-            if not isinstance(entry, dict):
-                continue
-            name = str(entry.get("name", "")).strip()
-            start_str = str(entry.get("start_pt") or entry.get("start_kst") or "").strip()
-            end_str = str(entry.get("end_pt") or entry.get("end_kst") or "").strip()
-            url = str(entry.get("url", "")).strip() or None
-            if not name or not start_str or not end_str:
-                continue
+        section_map = [
+            ("seasonal", ("sales", "seasonal")),
+            ("fest", ("theme", "fest")),
+            ("next_fest", ("next fest", "next_fest")),
+        ]
 
-            try:
-                start_pt = datetime.strptime(start_str, "%Y-%m-%d %H:%M").replace(tzinfo=PT)
-                end_pt = datetime.strptime(end_str, "%Y-%m-%d %H:%M").replace(tzinfo=PT)
-            except ValueError:
-                continue
+        for category, section_keys in section_map:
+            items = []
+            for sec_key in section_keys:
+                sec_data = raw.get(sec_key)
+                if isinstance(sec_data, list):
+                    items.extend(sec_data)
 
-            start_kst = start_pt.astimezone(KST)
-            end_kst = end_pt.astimezone(KST)
+            category_label = category_labels[category]
 
-            if start_kst <= now <= end_kst:
-                status = "🟢 진행 중"
-                order = 0
-                is_active = True
-            elif now < start_kst:
-                days_left = max(1, (start_kst.date() - now.date()).days)
-                status = f"⏳ 예정 (D-{days_left})"
-                order = 1
-                is_active = False
-            else:
-                status = "⚪ 종료"
-                order = 2
-                is_active = False
+            for entry in items:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name", "")).strip()
+                start_str = str(entry.get("start_pt") or entry.get("start_kst") or "").strip()
+                end_str = str(entry.get("end_pt") or entry.get("end_kst") or "").strip()
 
-            parsed.append({
-                "name": name,
-                "start_label": start_kst.strftime("%Y-%m-%d %H:%M KST"),
-                "end_label": end_kst.strftime("%Y-%m-%d %H:%M KST"),
-                "status": status,
-                "url": url,
-                "is_active": is_active,
-                "sort_key": (order, start_kst.timestamp()),
-            })
+                if not name or not start_str or not end_str:
+                    continue
+                if start_str.upper() == "TBD" or end_str.upper() == "TBD":
+                    continue
+
+                try:
+                    start_pt = datetime.strptime(start_str, "%Y-%m-%d %H:%M").replace(tzinfo=PT)
+                    end_pt = datetime.strptime(end_str, "%Y-%m-%d %H:%M").replace(tzinfo=PT)
+                except ValueError:
+                    continue
+
+                start_kst = start_pt.astimezone(KST)
+                end_kst = end_pt.astimezone(KST)
+
+                if start_kst <= now <= end_kst:
+                    status = "🟢 진행 중"
+                    order = 0
+                    is_active = True
+                elif now < start_kst:
+                    days_left = max(1, (start_kst.date() - now.date()).days)
+                    status = f"⏳ 예정 (D-{days_left})"
+                    order = 1
+                    is_active = False
+                else:
+                    status = "⚪ 종료"
+                    order = 2
+                    is_active = False
+
+                parsed.append({
+                    "name": name,
+                    "category": category,
+                    "category_label": category_label,
+                    "start_label": start_kst.strftime("%Y-%m-%d %H:%M KST"),
+                    "end_label": end_kst.strftime("%Y-%m-%d %H:%M KST"),
+                    "status": status,
+                    "url": self.store_base,
+                    "is_active": is_active,
+                    "sort_key": (order, start_kst.timestamp()),
+                })
+
         parsed.sort(key=lambda x: x["sort_key"])
-        return parsed
+        return parsed, filter_titles
 
     async def _fetch_json(self, url: str, params: Optional[dict] = None) -> Optional[dict]:
         try:
@@ -224,7 +318,7 @@ class Steam(commands.Cog):
 
         recent_json = await self._fetch_json(
             f"{self.web_api_base}/IPlayerService/GetRecentlyPlayedGames/v1/",
-            params={"key": steam_id, "count": 3},
+            params={"steam_id": steam_id, "count": 3},
         )
         recent_games = ((recent_json or {}).get("response") or {}).get("games") or []
 
@@ -295,10 +389,13 @@ class Steam(commands.Cog):
             return f"₩{amount // 100:,}"
         return f"{amount / 100:,.2f} {currency}"
 
-    steam_group = app_commands.Group(name="steam", description="스팀 프로필 및 할인 정보를 조회합니다.")
+    steam_group = app_commands.Group(name="steam", description="스팀 프로필 및 할인/이벤트 정보를 조회합니다.")
 
     @steam_group.command(name="user", description="스팀 유저 프로필 및 최근 플레이 정보를 조회합니다.")
-    @app_commands.describe(query="Steam ID(64비트), 커스텀 URL 이름, 또는 프로필 링크", force_update="캐시를 무시하고 강제 갱신 여부")
+    @app_commands.describe(
+        query="Steam ID(64비트), 커스텀 URL 이름, 또는 프로필 링크",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
     async def steam_user(self, interaction: discord.Interaction, query: str, force_update: bool = False):
         await interaction.response.defer()
 
@@ -313,7 +410,9 @@ class Steam(commands.Cog):
         if not user_info:
             user_info = await self.fetch_user_summary(query)
             if not user_info:
-                embed = self._build_notice_embed(f"❌ **{query}** 스팀 유저를 찾을 수 없습니다. (프로필이 비공개일 수도 있습니다.)")
+                embed = self._build_notice_embed(
+                    f"❌ **{query}** 스팀 유저를 찾을 수 없습니다. (프로필이 비공개일 수도 있습니다.)"
+                )
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
             if self.cache:
@@ -322,11 +421,12 @@ class Steam(commands.Cog):
         embed = self._build_steam_user_embed(interaction=interaction, user_info=user_info)
         await interaction.followup.send(embed=embed)
 
-    @steam_group.command(name="sale", description="스팀 할인 게임 또는 세일 일정을 조회합니다.")
+    @steam_group.command(name="sale", description="스팀 할인 게임 또는 세일/이벤트 일정을 조회합니다.")
     @app_commands.describe(
         mode="조회 유형 (기본값: 단품 특가 할인)",
         region="스토어 국가 코드 (단품 특가 조회 시 적용, 기본값: kr)",
-        force_update="캐시를 무시하고 강제 갱신 여부"
+        event_type="이벤트 일정 필터 (세일 일정 모드일 때 적용, 기본값: 전체)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
     )
     @app_commands.choices(
         mode=[
@@ -338,17 +438,30 @@ class Steam(commands.Cog):
             app_commands.Choice(name="미국 (USD)", value="us"),
             app_commands.Choice(name="일본 (JPY)", value="jp"),
         ],
+        event_type=[
+            app_commands.Choice(name="전체 이벤트", value="all"),
+            app_commands.Choice(name="계절 할인", value="seasonal"),
+            app_commands.Choice(name="테마 할인 (게임 축제)", value="fest"),
+            app_commands.Choice(name="Steam Next Fest", value="next_fest"),
+        ],
     )
-    async def steam_sale(self, interaction: discord.Interaction, mode: str = "deals", region: str = "kr", force_update: bool = False):
+    async def steam_sale(self, interaction: discord.Interaction, mode: str = "deals", region: str = "kr", event_type: str = "all", force_update: bool = False):
         await interaction.response.defer()
 
         if mode == "seasonal":
-            sales = self.load_seasonal_sales()
+            sales, filter_titles = self.load_seasonal_sales()
+            if event_type != "all":
+                sales = [item for item in sales if item["category"] == event_type]
+
             if not sales:
-                embed = self._build_notice_embed("❌ 세일 일정을 알 수 없습니다.")
+                embed = self._build_notice_embed("❌ 조건에 맞는 세일/이벤트 일정을 찾을 수 없습니다.")
                 return await interaction.followup.send(embed=embed, ephemeral=True)
 
-            embed = self._build_seasonal_sale_embed(interaction=interaction, sales=sales)
+            embed = self._build_seasonal_sale_embed(
+                interaction=interaction,
+                sales=sales,
+                filter_label=filter_titles.get(event_type, "전체 이벤트"),
+            )
             return await interaction.followup.send(embed=embed)
 
         cache_key = f"steam sale - {region.lower()}"
@@ -372,9 +485,9 @@ class Steam(commands.Cog):
             final_str = self._format_price(item["final_price"], curr)
             store_url = f"{self.store_base}/app/{item['id']}/"
             lines.append(
-                f"**{idx}. [{item['name']}]({store_url})**"
+                f"**{idx}. [{item['name']}]({store_url})**\n"
                 f"└ ~~{orig_str}~~ → **{final_str}**(-{item['discount_percent']}%)"
-                )
+            )
 
         embed = self._build_featured_sales_embed(interaction=interaction, region=region, lines=lines)
         await interaction.followup.send(embed=embed)
