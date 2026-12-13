@@ -48,6 +48,8 @@ class Steam(commands.Cog):
             embed.set_thumbnail(url=user_info["avatar_full"])
 
         status_line = f"상태: **{user_info['status_text']}** | 레벨: **Lv.{user_info['level']}**"
+        if user_info.get("game_count") is not None:
+            status_line += f" | 보유 게임: **{user_info['game_count']}개**"
         if user_info.get("playing_game"):
             status_line += f"\n🎮 현재 플레이 중: **{user_info['playing_game']}**"
 
@@ -58,11 +60,18 @@ class Steam(commands.Cog):
                 for g in recent_games
             ])
         else:
-            recent_value = "최근 플레이 기록이 없거나 비공개입니다."
+            recent_value = "최근 2주간 플레이 기록이 없거나 비공개입니다."
+
+        top_games = user_info.get("top_games") or []
+        if top_games:
+            top_value = "\n".join([f"• **{g['name']}** — 총 {g['playtime_forever_h']}시간" for g in top_games])
+        else:
+            top_value = "보유 게임 기록이 없거나 비공개입니다."
 
         fields = [
             {"name": "👤 프로필 정보", "value": status_line, "inline": False},
-            {"name": "🕹️ 최근 플레이 게임", "value": recent_value, "inline": False},
+            {"name": "🕹️ 최근 플레이 게임 (2주)", "value": recent_value, "inline": False},
+            {"name": "🏆 최다 플레이 게임 (Top 3)", "value": top_value, "inline": False},
             {"name": "🔗 프로필 링크", "value": f"[Steam 프로필 보기]({user_info['profile_url']})", "inline": False},
         ]
 
@@ -92,26 +101,35 @@ class Steam(commands.Cog):
                 color=0x808080,
             )
         else:
-            lines = [
-                f"**{idx}. [{item['category_label']}] {item['name']}** — {item['status']}\n"
-                f"└ `{item['start_label']}` ~ `{item['end_label']}`"
-                for idx, item in enumerate(sales, start=1)
-            ]
+            # 종료되지 않은 '예정(order == 1)' 이벤트 중 카테고리별 가장 가까운 1개씩 추출
+            upcoming_by_category = []
+            seen_categories = set()
+
+            for item in sales:
+                if item["sort_key"][0] == 1 and item["category"] not in seen_categories:
+                    seen_categories.add(item["category"])
+                    upcoming_by_category.append(item)
+
+            if upcoming_by_category:
+                lines = [
+                    f"**{idx}. [{item['category_label']}] {item['name']}** — {item['status']}\n"
+                    f"└ `{item['start_label']}` ~ `{item['end_label']}`"
+                    for idx, item in enumerate(upcoming_by_category, start=1)
+                ]
+                description = "\n".join(lines)
+            else:
+                description = "예정된 세일/이벤트 일정이 없습니다."
+
             embed = discord.Embed(
-                title=f"📅 STEAM EVENTS SCHEDULE (KST) · {filter_label}",
-                description="\n".join(lines),
+                title=f"📅 UPCOMING STEAM EVENTS (KST) · {filter_label}",
+                description=description,
                 color=0x808080,
             )
 
         embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
-    def _build_featured_sales_embed(
-        self,
-        interaction: discord.Interaction,
-        region: str,
-        lines: list[str],
-    ) -> discord.Embed:
+    def _build_featured_sales_embed(self, interaction: discord.Interaction, region: str, lines: list[str]) -> discord.Embed:
         """스팀 단품 특가 할인용 임베드를 구성합니다."""
         embed = discord.Embed(
             title=f"🏷️ STEAM SPECIALS ({region.upper()})",
@@ -293,7 +311,7 @@ class Steam(commands.Cog):
         return None
 
     async def fetch_user_summary(self, query: str) -> Optional[dict]:
-        """스팀 유저 요약, 레벨, 최근 플레이 게임 정보를 조회합니다."""
+        """스팀 유저 요약, 레벨, 최근 플레이 및 보유 게임 정보를 조회합니다."""
         if not self.api_key:
             return None
 
@@ -318,9 +336,27 @@ class Steam(commands.Cog):
 
         recent_json = await self._fetch_json(
             f"{self.web_api_base}/IPlayerService/GetRecentlyPlayedGames/v1/",
-            params={"steam_id": steam_id, "count": 3},
+            params={"key": self.api_key, "steamid": steam_id, "count": 3},
         )
         recent_games = ((recent_json or {}).get("response") or {}).get("games") or []
+
+        owned_json = await self._fetch_json(
+            f"{self.web_api_base}/IPlayerService/GetOwnedGames/v1/",
+            params={
+                "key": self.api_key,
+                "steamid": steam_id,
+                "include_appinfo": 1,
+                "include_played_free_games": 1,
+            },
+        )
+        owned_response = (owned_json or {}).get("response") or {}
+        game_count = owned_response.get("game_count")
+        owned_games = owned_response.get("games") or []
+        top_games_raw = sorted(
+            [g for g in owned_games if (g.get("playtime_forever") or 0) > 0],
+            key=lambda g: g.get("playtime_forever", 0),
+            reverse=True,
+        )[:3]
 
         state_map = {
             0: "오프라인",
@@ -340,6 +376,7 @@ class Steam(commands.Cog):
             "status_text": state_map.get(player.get("personastate", 0), "알 수 없음"),
             "playing_game": player.get("gameextrainfo"),
             "level": level,
+            "game_count": game_count,
             "recent_games": [
                 {
                     "name": g.get("name", "Unknown"),
@@ -347,6 +384,13 @@ class Steam(commands.Cog):
                     "playtime_forever_h": round((g.get("playtime_forever", 0) or 0) / 60, 1),
                 }
                 for g in recent_games
+            ],
+            "top_games": [
+                {
+                    "name": g.get("name", "Unknown"),
+                    "playtime_forever_h": round((g.get("playtime_forever", 0) or 0) / 60, 1),
+                }
+                for g in top_games_raw
             ],
         }
 
