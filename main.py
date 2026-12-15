@@ -34,12 +34,18 @@ class Slave(commands.Bot):
             cogs_path.mkdir(parents=True, exist_ok=True)
             print("📂 'cogs' 폴더가 없어 새로 생성합니다.")
 
-        priority_names = {"database", "cache", "settings", "logger", "account"}
+        priority_map = {
+            "database": 0,
+            "cache": 1,
+            "settings": 2,
+            "logger": 3,
+            "account": 4,
+        }
 
         def sort_key(path: Path):
             stem = path.stem.lower()
-            is_priority = 0 if stem in priority_names else 1
-            return (is_priority, str(path))
+            priority = priority_map.get(stem, 99)
+            return (priority, str(path))
 
         cog_files = sorted(cogs_path.rglob("*.py"), key=sort_key)
 

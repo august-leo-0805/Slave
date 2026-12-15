@@ -58,6 +58,7 @@ class Settings(commands.Cog):
                 "spam_filter_channel_id",
                 "create_voice_channel_id",
                 "emoji_command_channel_id",
+                "twitch_alert_channel_id",
             ]
             for col in new_columns:
                 if col not in existing_cols:
@@ -130,6 +131,7 @@ class Settings(commands.Cog):
                 "ticket_log_channel_id": None,
                 "command_channel_id": None,
                 "emoji_command_channel_id": None,
+                "twitch_alert_channel_id": None,
                 "ticket_panel_channel_id": None,
                 "ticket_panel_msg_id": None,
                 "ticket_count": 0,
@@ -375,6 +377,19 @@ class Settings(commands.Cog):
         embed = self._build_setting_embed(description="✅ 모든 설정 및 패널이 초기화되었습니다.")
         await interaction.followup.send(embed=embed)
 
+    @set_group.command(name="twitch", description="트위치 방송 시작 알림 채널을 설정합니다.")
+    @app_commands.describe(channel="트위치 방송 알림을 받을 텍스트 채널 (생략 시 현재 채널)")
+    async def set_twitch(self, interaction: discord.Interaction, channel: discord.TextChannel = None):
+        self.get_server_data(interaction.guild)
+        target_channel = channel or interaction.channel
+        self.update_server_data(interaction.guild, {"twitch_alert_channel_id": target_channel.id})
+
+        embed = self._build_setting_embed(
+            title="✅ TWITCH ALERT 채널 설정",
+            description=f"트위치 방송 알림 채널이 {target_channel.mention}로 설정되었습니다.",
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     @reset_group.command(name="log", description="특정 로그 설정을 제거합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="server", value="server"),
@@ -482,6 +497,19 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @reset_group.command(name="twitch", description="트위치 방송 알림 채널 설정을 제거합니다.")
+    async def reset_twitch(self, interaction: discord.Interaction):
+        cur = self.conn.execute(
+            "SELECT 1 FROM guild_settings WHERE guild_id = ?",
+            (str(interaction.guild.id),),
+        ).fetchone()
+        if cur:
+            self.update_server_data(interaction.guild, {"twitch_alert_channel_id": None})
+            embed = self._build_setting_embed(description="✅ **TWITCH ALERT** 설정이 제거되었습니다.")
+        else:
+            embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     def _format_channel(self, guild: discord.Guild, channel_id: int | None) -> str:
         """저장된 채널 ID를 보기 좋은 문자열로 변환합니다."""
         if not channel_id:
@@ -509,6 +537,7 @@ class Settings(commands.Cog):
         feature_text = "\n".join([
             f"• **스팸 필터 채널:** {self._format_channel(interaction.guild, data.get('spam_filter_channel_id'))}",
             f"• **음성 생성 채널:** {self._format_channel(interaction.guild, data.get('create_voice_channel_id'))}",
+            f"• **트위치 알림 채널:** {self._format_channel(interaction.guild, data.get('twitch_alert_channel_id'))}",
         ])
 
         cmd_text = "\n".join([
