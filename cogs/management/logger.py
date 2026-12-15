@@ -1,3 +1,4 @@
+import os
 import discord
 from discord.ext import commands
 
@@ -30,6 +31,48 @@ class Logger(commands.Cog):
 
         return content.replace("```", "`\u200b`\u200b` ")
 
+    def _format_attachments(self, attachments: list[discord.Attachment]) -> str:
+        """첨부파일 목록을 텍스트 링크 형태로 변환합니다."""
+        if not attachments:
+            return ""
+        lines = []
+        for idx, att in enumerate(attachments, start=1):
+            url = att.proxy_url or att.url
+            lines.append(f"{idx}. [{att.filename}]({url})")
+        return "\n".join(lines)
+
+    async def _archive_attachments(self, guild_id: int, channel_id: int, message_id: int, author_id: int, action_type: str, attachments: list[discord.Attachment]) -> int:
+        """CacheManager와 연동하여 수정/삭제된 첨부파일을 72시간 동안 로컬에 보존합니다."""
+        cache = self.bot.get_cog("CacheManager")
+        if not cache or not attachments:
+            return 0
+
+        saved_count = 0
+        timestamp = int(discord.utils.utcnow().timestamp())
+
+        for idx, att in enumerate(attachments, start=1):
+            clean_filename = os.path.basename(att.filename)
+            save_name = f"{timestamp}_{message_id}_{idx}_{clean_filename}"
+            save_path = cache.temp_files_dir / save_name
+
+            try:
+                await att.save(save_path, use_cached=True)
+                cache.register_log_file(
+                    guild_id=guild_id,
+                    channel_id=channel_id,
+                    message_id=message_id,
+                    author_id=author_id,
+                    action_type=action_type,
+                    filename=clean_filename,
+                    filepath=save_path,
+                    ttl_seconds=72 * 3600,
+                )
+                saved_count += 1
+            except Exception:
+                pass
+
+        return saved_count
+
     def _build_log_embed(self, title: str | None = None, description: str | None = None, color: int = 0x808080, fields: list[dict] | None = None, author_name: str | None = None, author_icon: str | None = None, thumbnail_url: str | None = None, footer_text: str | None = None, footer_icon: str | None = None) -> discord.Embed:
         """로그용 신형 임베드를 구성합니다."""
         embed = discord.Embed(title=title, description=description, color=color, timestamp=discord.utils.utcnow())
@@ -44,7 +87,7 @@ class Logger(commands.Cog):
             embed.set_footer(text=footer_text, icon_url=footer_icon)
         return embed
 
-    async def send_log(self, guild: discord.Guild, embed: discord.Embed, type: str = "general"):
+    async def send_log(self, guild: discord.Guild, embed: discord.Embed, type: str = "general", file: discord.File | None = None):
         if not guild:
             return
         log_channel = self.get_log_channel(guild, type)
@@ -53,7 +96,10 @@ class Logger(commands.Cog):
             if not embed.timestamp:
                 embed.timestamp = discord.utils.utcnow()
             try:
-                await log_channel.send(embed=embed)
+                if file:
+                    await log_channel.send(embed=embed, file=file)
+                else:
+                    await log_channel.send(embed=embed)
             except Exception:
                 pass
 
@@ -88,6 +134,35 @@ class Logger(commands.Cog):
         await self.send_log(member.guild, embed)
 
     @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        """멤버의 서버 별명(닉네임) 변경 감지"""
+        if before.nick == after.nick:
+            return
+
+        before_nick = before.nick if before.nick else f"{before.display_name} *(별명 없음)*"
+        after_nick = after.nick if after.nick else f"{after.display_name} *(별명 초기화)*"
+
+        fields = [
+            {"name": "변경 전", "value": before_nick, "inline": True},
+            {"name": "변경 후", "value": after_nick, "inline": True},
+        ]
+
+        updater = await self._find_audit_user(after.guild, discord.AuditLogAction.member_update, after.id)
+        if updater and updater.id != after.id:
+            fields.append({"name": "변경 처리자", "value": f"{updater.mention} ({updater})", "inline": False})
+
+        embed = self._build_log_embed(
+            title="🏷️ 닉네임 변경됨",
+            description=f"{after.mention} 님의 서버 별명이 변경되었습니다.",
+            color=0x808080,
+            author_name=str(after),
+            author_icon=after.display_avatar.url,
+            fields=fields,
+            footer_text=f"ID: {after.id}",
+        )
+        await self.send_log(after.guild, embed)
+
+    @commands.Cog.listener()
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
         if not payload.guild_id:
             return
@@ -96,46 +171,107 @@ class Logger(commands.Cog):
         if not guild:
             return
 
-        if payload.cached_message and payload.cached_message.author.bot:
+        cached = payload.cached_message
+        if cached and cached.author.bot:
             return
 
-        after_content = payload.data.get("content")
-        if after_content is None:
+        raw_after_content = payload.data.get("content")
+        raw_after_attachments = payload.data.get("attachments")
+
+        if raw_after_content is None and raw_after_attachments is None:
             return
 
-        if payload.cached_message and payload.cached_message.content == after_content:
-            return
+        content_changed = False
+        attachments_changed = False
 
+        if cached:
+            if raw_after_content is not None and cached.content != raw_after_content:
+                content_changed = True
+            if raw_after_attachments is not None:
+                before_att_ids = [a.id for a in cached.attachments]
+                after_att_ids = [int(a["id"]) for a in raw_after_attachments]
+                if before_att_ids != after_att_ids:
+                    attachments_changed = True
+
+            if not content_changed and not attachments_changed:
+                return
+        else:
+            content_changed = raw_after_content is not None
+            attachments_changed = raw_after_attachments is not None
+
+        author_id = 0
         author_name = "알 수 없음"
         author_icon = None
         before_content = "캐시에 없음 (재시작 전 메시지)"
+        after_content = raw_after_content if raw_after_content is not None else (cached.content if cached else "내용 없음")
 
-        if payload.cached_message:
-            author = payload.cached_message.author
+        if cached:
+            author = cached.author
+            author_id = author.id
             author_name = str(author)
             author_icon = author.display_avatar.url
-            before_content = self.escape_code_blocks(payload.cached_message.content)
+            before_content = self.escape_code_blocks(cached.content)
         else:
             try:
                 channel = guild.get_channel(payload.channel_id) or await guild.fetch_channel(payload.channel_id)
                 msg = await channel.fetch_message(payload.message_id)
                 if msg.author.bot:
                     return
+                author_id = msg.author.id
                 author_name = str(msg.author)
                 author_icon = msg.author.display_avatar.url
+                if raw_after_content is None:
+                    after_content = msg.content
             except Exception:
                 pass
 
+        fields = []
+        footer_text = None
+
+        if content_changed:
+            fields.append({"name": "수정 전", "value": f"```{before_content}```", "inline": False})
+            fields.append({"name": "수정 후", "value": f"```{self.escape_code_blocks(after_content)}```", "inline": False})
+
+        if attachments_changed:
+            if cached:
+                before_att_text = self._format_attachments(cached.attachments) or "없음"
+                after_ids = {int(a["id"]) for a in (raw_after_attachments or [])}
+                removed_atts = [a for a in cached.attachments if a.id not in after_ids]
+                removed_text = self._format_attachments(removed_atts)
+
+                fields.append({"name": "수정 전 첨부파일", "value": before_att_text, "inline": False})
+                if removed_text:
+                    fields.append({"name": "삭제된 첨부파일", "value": removed_text, "inline": False})
+                    saved = await self._archive_attachments(
+                        guild_id=payload.guild_id,
+                        channel_id=payload.channel_id,
+                        message_id=payload.message_id,
+                        author_id=author_id,
+                        action_type="edit",
+                        attachments=removed_atts,
+                    )
+                    if saved > 0:
+                        footer_text = f"메시지 ID: {payload.message_id} | 임시 보관됨 ({saved}개, 72시간 유지)"
+            else:
+                after_att_names = "\n".join(
+                    f"{i}. [{a.get('filename')}]({a.get('proxy_url') or a.get('url')})"
+                    for i, a in enumerate(raw_after_attachments or [], start=1)
+                ) or "없음"
+                fields.append({"name": "수정 전 첨부파일", "value": "캐시에 없음", "inline": False})
+                fields.append({"name": "수정 후 첨부파일", "value": after_att_names, "inline": False})
+
+        if not fields:
+            return
+
+        # 썸네일 없이 깔끔하게 출력
         embed = self._build_log_embed(
             title="📝 메시지 수정됨",
             description=f"[메시지 바로가기](https://discord.com/channels/{payload.guild_id}/{payload.channel_id}/{payload.message_id})",
             color=0x808080,
             author_name=author_name,
             author_icon=author_icon,
-            fields=[
-                {"name": "수정 전", "value": f"```{before_content}```", "inline": False},
-                {"name": "수정 후", "value": f"```{self.escape_code_blocks(after_content)}```", "inline": False},
-            ],
+            fields=fields,
+            footer_text=footer_text,
         )
         await self.send_log(guild, embed)
 
@@ -143,6 +279,25 @@ class Logger(commands.Cog):
     async def on_message_delete(self, message: discord.Message):
         if message.author.bot or not message.guild:
             return
+
+        fields = []
+        footer_text = None
+
+        if message.attachments:
+            att_text = self._format_attachments(message.attachments)
+            fields.append({"name": f"첨부파일 ({len(message.attachments)}개)", "value": att_text, "inline": False})
+
+            # 로컬에 72시간 동안 임시 보존
+            saved = await self._archive_attachments(
+                guild_id=message.guild.id,
+                channel_id=message.channel.id,
+                message_id=message.id,
+                author_id=message.author.id,
+                action_type="delete",
+                attachments=message.attachments,
+            )
+            if saved > 0:
+                footer_text = f"메시지 ID: {message.id} | 임시 보관됨 ({saved}개, 72시간 유지)"
 
         embed = self._build_log_embed(
             title="🗑️ 메시지 삭제됨",
@@ -152,6 +307,8 @@ class Logger(commands.Cog):
                 f"**내용:** ```{self.escape_code_blocks(message.content)}```"
             ),
             color=0x808080,
+            fields=fields,
+            footer_text=footer_text,
         )
         await self.send_log(message.guild, embed)
 

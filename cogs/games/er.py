@@ -23,13 +23,13 @@ class EternalReturn(commands.Cog):
 
         self.divisions = ["IV", "III", "II", "I"]
         self.tier_data = {
-            "메테오라이트": {"start_mmr": 6400, "interval": 300},
-            "다이아몬드": {"start_mmr": 5000, "interval": 350},
-            "플래티넘": {"start_mmr": 3600, "interval": 350},
-            "골드": {"start_mmr": 2400, "interval": 300},
-            "실버": {"start_mmr": 1400, "interval": 250},
-            "브론즈": {"start_mmr": 600,  "interval": 200},
-            "아이언": {"start_mmr": 0,    "interval": 150},
+            "Meteorite": {"start_mmr": 6400, "interval": 300},
+            "Diamond": {"start_mmr": 5000, "interval": 350},
+            "Platinum": {"start_mmr": 3600, "interval": 350},
+            "Gold": {"start_mmr": 2400, "interval": 300},
+            "Sliver": {"start_mmr": 1400, "interval": 250},
+            "Bronze": {"start_mmr": 600,  "interval": 200},
+            "Iron": {"start_mmr": 0,    "interval": 150},
         }
 
         self.bot.loop.create_task(self.load_current_season())
@@ -120,12 +120,12 @@ class EternalReturn(commands.Cog):
         """MMR 티어 반환 함수"""
         if rank > 0 and mmr >= 6000:
             if rank <= 300:
-                return "이터니티"
+                return "Immortal"
             elif rank <= 1000:
-                return "데미갓"
+                return "Titan"
 
         if mmr >= 7600:
-            return "미스릴"
+            return "Mythril"
 
         for tier_name, info in self.tier_data.items():
             if mmr >= info["start_mmr"]:
@@ -248,13 +248,31 @@ class EternalReturn(commands.Cog):
         ]
     )
     @app_commands.describe(
-        nickname="조회할 유저 닉네임",
+        nickname="조회할 유저 닉네임 (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
         is_rank="랭크 조회 여부 (기본값: False / 일반전)",
         server="게임 서버 지역 (선택 사항)",
-        force_update="캐시 강제 갱신 여부"
+        force_update="캐시 강제 갱신 여부",
     )
-    async def er_stats(self, interaction: discord.Interaction, nickname: str, is_rank: bool = False, server: str = None, force_update: bool = False):
+    async def er_stats(self, interaction: discord.Interaction, nickname: str | None = None, user: discord.Member | None = None, is_rank: bool = False, server: str | None = None, force_update: bool = False):
         await interaction.response.defer()
+
+        if not nickname:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "er") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                embed = self._build_notice_embed(
+                    f"❌ {who}의 연동된 이터널 리턴 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `nickname`을 직접 입력해 주세요."
+                )
+                return await interaction.followup.send(embed=embed, ephemeral=True)
+
+            nickname = linked["account_id"]
+            if not server:
+                server = linked.get("sub_info") or "asia"
 
         server_key = server.lower() if server else "asia"
         cache_key = f"er {server_key} - {nickname.lower()}"
@@ -285,9 +303,8 @@ class EternalReturn(commands.Cog):
         mode_key = "rank" if is_rank else "normal"
         st = cached_entry["data"].get(mode_key, {})
 
-        embed = self._build_er_profile_embed(interaction=interaction, display_nickname=display_nickname,stat_data=st,is_rank=is_rank)
+        embed = self._build_er_profile_embed(interaction=interaction, display_nickname=display_nickname, stat_data=st, is_rank=is_rank)
         await interaction.followup.send(embed=embed)
-
 
 async def setup(bot):
     await bot.add_cog(EternalReturn(bot))

@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import sqlite3
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -14,21 +13,17 @@ class Settings(commands.Cog):
         data_dir = base_path / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
 
-        self.db_path = data_dir / "config.db"
+        db_cog = bot.get_cog("DatabaseManager")
+        self.db_path = db_cog.db_path
+        self.conn = db_cog.conn
         self.legacy_json_path = data_dir / "config.json"
 
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
         self._init_db()
         self._migrate_json_if_needed()
 
-    def cog_unload(self):
-        if self.conn:
-            self.conn.close()
-
     def _build_setting_embed(self, description: str | None = None, title: str | None = None, color: int = 0x808080, fields: list[dict] | None = None, footer_text: str | None = None) -> discord.Embed:
         """설정/초기화/현황 확인용 신형 임베드를 구성합니다."""
-        embed = discord.Embed( title=title, description=description, color=color, timestamp=discord.utils.utcnow())
+        embed = discord.Embed(title=title, description=description, color=color, timestamp=discord.utils.utcnow())
         for field in fields or []:
             embed.add_field(name=field["name"], value=field["value"], inline=field.get("inline", False))
         if footer_text:
@@ -37,7 +32,6 @@ class Settings(commands.Cog):
 
     def _init_db(self):
         with self.conn:
-            self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute("""
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild_id TEXT PRIMARY KEY,
@@ -50,6 +44,7 @@ class Settings(commands.Cog):
                     punish_log_channel_id INTEGER,
                     ticket_log_channel_id INTEGER,
                     command_channel_id INTEGER,
+                    emoji_command_channel_id INTEGER,
                     ticket_panel_channel_id INTEGER,
                     ticket_panel_msg_id INTEGER,
                     ticket_count INTEGER NOT NULL DEFAULT 0
@@ -59,10 +54,14 @@ class Settings(commands.Cog):
                 row["name"]
                 for row in self.conn.execute("PRAGMA table_info(guild_settings)").fetchall()
             }
-            if "spam_filter_channel_id" not in existing_cols:
-                self.conn.execute("ALTER TABLE guild_settings ADD COLUMN spam_filter_channel_id INTEGER")
-            if "create_voice_channel_id" not in existing_cols:
-                self.conn.execute("ALTER TABLE guild_settings ADD COLUMN create_voice_channel_id INTEGER")
+            new_columns = [
+                "spam_filter_channel_id",
+                "create_voice_channel_id",
+                "emoji_command_channel_id",
+            ]
+            for col in new_columns:
+                if col not in existing_cols:
+                    self.conn.execute(f"ALTER TABLE guild_settings ADD COLUMN {col} INTEGER")
 
     def _migrate_json_if_needed(self):
         """기존 data/config.json이 있으면 DB로 1회 이관합니다."""
@@ -87,9 +86,9 @@ class Settings(commands.Cog):
                         guild_id, server_name, owner_id, owner_name,
                         spam_filter_channel_id, create_voice_channel_id,
                         server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
-                        command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
-                        ticket_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        command_channel_id, emoji_command_channel_id,
+                        ticket_panel_channel_id, ticket_panel_msg_id, ticket_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(gid),
@@ -102,6 +101,7 @@ class Settings(commands.Cog):
                         cfg.get("punish_log_channel_id"),
                         cfg.get("ticket_log_channel_id"),
                         cfg.get("command_channel_id"),
+                        cfg.get("emoji_command_channel_id"),
                         cfg.get("ticket_panel_channel_id"),
                         cfg.get("ticket_panel_msg_id"),
                         int(cfg.get("ticket_count") or 0),
@@ -129,6 +129,7 @@ class Settings(commands.Cog):
                 "punish_log_channel_id": None,
                 "ticket_log_channel_id": None,
                 "command_channel_id": None,
+                "emoji_command_channel_id": None,
                 "ticket_panel_channel_id": None,
                 "ticket_panel_msg_id": None,
                 "ticket_count": 0,
@@ -140,9 +141,9 @@ class Settings(commands.Cog):
                         guild_id, server_name, owner_id, owner_name,
                         spam_filter_channel_id, create_voice_channel_id,
                         server_log_channel_id, punish_log_channel_id, ticket_log_channel_id,
-                        command_channel_id, ticket_panel_channel_id, ticket_panel_msg_id,
-                        ticket_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        command_channel_id, emoji_command_channel_id,
+                        ticket_panel_channel_id, ticket_panel_msg_id, ticket_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         gid,
@@ -155,6 +156,7 @@ class Settings(commands.Cog):
                         default_data["punish_log_channel_id"],
                         default_data["ticket_log_channel_id"],
                         default_data["command_channel_id"],
+                        default_data["emoji_command_channel_id"],
                         default_data["ticket_panel_channel_id"],
                         default_data["ticket_panel_msg_id"],
                         default_data["ticket_count"],
@@ -227,6 +229,13 @@ class Settings(commands.Cog):
             except Exception as e:
                 print(f"패널 삭제 오류: {e}")
 
+    async def role_panel_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        """RolePanel Cog에서 현재 서버의 역할 패널 목록을 가져와 자동완성으로 제공합니다."""
+        role_cog = self.bot.get_cog("RolePanel")
+        if not role_cog or not interaction.guild:
+            return []
+        return await role_cog.panel_name_autocomplete(interaction, current)
+
     set_group = app_commands.Group(name="set", description="서버 설정을 구성합니다.", default_permissions=discord.Permissions(administrator=True))
 
     @set_group.command(name="log", description="로그 채널을 설정합니다.")
@@ -249,12 +258,13 @@ class Settings(commands.Cog):
         embed = self._build_setting_embed(title=f"✅ Log - {target.upper()} 채널 설정", description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @set_group.command(name="command", description="봇 명령어 전용 채널을 설정합니다.")
+    @set_group.command(name="command", description="봇 명령어 전용 채널 또는 티켓 패널을 설정합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="bot (일반 봇 명령어)", value="bot"),
+        app_commands.Choice(name="emoji (이모지 명령어)", value="emoji"),
         app_commands.Choice(name="ticket (티켓 패널 생성)", value="ticket"),
     ])
-    @app_commands.describe(target="설정할 명령어 카테고리", channel="사용할 텍스트 채널 (생략 시 현재 채널)")
+    @app_commands.describe(target="설정할 명령어/패널 카테고리", channel="사용할 텍스트 채널 (생략 시 현재 채널)")
     async def set_command(self, interaction: discord.Interaction, target: str, channel: discord.TextChannel = None):
         self.get_server_data(interaction.guild)
         target_channel = channel or interaction.channel
@@ -282,11 +292,53 @@ class Settings(commands.Cog):
                 embed = self._build_setting_embed(description="❌ Ticket Cog가 로드되지 않아 패널을 생성할 수 없습니다.")
                 return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        cmd_map = {"bot": "command_channel_id"}
+        cmd_map = {
+            "bot": "command_channel_id",
+            "emoji": "emoji_command_channel_id",
+        }
         if target in cmd_map:
             self.update_server_data(interaction.guild, {cmd_map[target]: target_channel.id})
             embed = self._build_setting_embed(title=f"✅ COMMAND - {target.upper()} 채널 설정", description=f"{target.upper()} 채널이 {target_channel.mention}로 설정되었습니다.")
             await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @set_group.command(name="role", description="자동 역할 선택 패널을 생성(또는 위치/제목 수정)합니다.")
+    @app_commands.describe(
+        name="패널 식별 이름 (예: 게임, 알림, 성별)",
+        title="패널 임베드 제목 (예: 🎮 게임 역할 선택)",
+        description="패널 상단 안내 문구 (선택사항)",
+        channel="패널을 생성할 텍스트 채널 (생략 시 현재 채널)",
+    )
+    async def set_role_panel(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        title: str,
+        description: str | None = None,
+        channel: discord.TextChannel | None = None,
+    ):
+        role_cog = self.bot.get_cog("RolePanel")
+        if not role_cog:
+            embed = self._build_setting_embed(description="❌ RolePanel Cog가 로드되지 않아 패널을 생성할 수 없습니다.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        target_channel = channel or interaction.channel
+        if not isinstance(target_channel, discord.TextChannel):
+            embed = self._build_setting_embed(description="❌ 텍스트 채널만 지정할 수 있습니다.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        await interaction.response.defer(ephemeral=True)
+        success, result_msg = await role_cog.create_or_update_panel(
+            guild=interaction.guild,
+            panel_name=name,
+            title=title,
+            description=description,
+            target_channel=target_channel,
+        )
+        embed = self._build_setting_embed(
+            title="✅ ROLE 패널 설정" if success else None,
+            description=result_msg,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @set_group.command(name="spam", description="스팸 필터 채널을 설정합니다.")
     @app_commands.describe(channel="스팸을 감지할 텍스트 채널 (생략 시 현재 채널)")
@@ -309,13 +361,18 @@ class Settings(commands.Cog):
 
     reset_group = app_commands.Group(name="reset", description="서버 설정을 초기화합니다.", default_permissions=discord.Permissions(administrator=True))
 
-    @reset_group.command(name="all", description="서버의 모든 설정을 초기화합니다.")
+    @reset_group.command(name="all", description="서버의 모든 설정 및 패널을 초기화합니다.")
     async def reset_all(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         await self.delete_ticket_panel(interaction.guild)
+
+        role_cog = self.bot.get_cog("RolePanel")
+        if role_cog:
+            await role_cog.delete_all_panels(interaction.guild)
+
         self.delete_server_data(interaction.guild)
 
-        embed = self._build_setting_embed(description="✅ 모든 설정이 초기화되었습니다.")
+        embed = self._build_setting_embed(description="✅ 모든 설정 및 패널이 초기화되었습니다.")
         await interaction.followup.send(embed=embed)
 
     @reset_group.command(name="log", description="특정 로그 설정을 제거합니다.")
@@ -341,13 +398,17 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(description="❌ 설정된 데이터가 없거나 올바르지 않습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @reset_group.command(name="command", description="특정 명령어 채널 설정을 제거합니다.")
+    @reset_group.command(name="command", description="특정 명령어 채널 또는 티켓 패널 설정을 제거합니다.")
     @app_commands.choices(target=[
         app_commands.Choice(name="bot", value="bot"),
+        app_commands.Choice(name="emoji", value="emoji"),
         app_commands.Choice(name="ticket", value="ticket"),
     ])
     async def reset_command(self, interaction: discord.Interaction, target: str):
-        cmd_map = {"bot": "command_channel_id"}
+        cmd_map = {
+            "bot": "command_channel_id",
+            "emoji": "emoji_command_channel_id",
+        }
         cur = self.conn.execute(
             "SELECT 1 FROM guild_settings WHERE guild_id = ?",
             (str(interaction.guild.id),),
@@ -373,6 +434,27 @@ class Settings(commands.Cog):
         else:
             embed = self._build_setting_embed(description="❌ 설정된 데이터가 없습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @reset_group.command(name="role", description="특정 자동 역할 패널을 삭제합니다.")
+    @app_commands.describe(
+        name="삭제할 역할 패널 이름",
+        delete_roles="이 패널에 연결된 서버 역할들도 함께 삭제할지 여부 (기본: False)",
+    )
+    @app_commands.autocomplete(name=role_panel_autocomplete)
+    async def reset_role_panel(self, interaction: discord.Interaction, name: str, delete_roles: bool = False):
+        role_cog = self.bot.get_cog("RolePanel")
+        if not role_cog:
+            embed = self._build_setting_embed(description="❌ RolePanel Cog가 로드되지 않았습니다.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        await interaction.response.defer(ephemeral=True)
+        success, result_msg = await role_cog.delete_panel(
+            guild=interaction.guild,
+            panel_name=name,
+            delete_roles=delete_roles,
+        )
+        embed = self._build_setting_embed(description=result_msg)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @reset_group.command(name="spam", description="스팸 필터 채널 설정을 제거합니다.")
     async def reset_spam(self, interaction: discord.Interaction):
@@ -431,9 +513,21 @@ class Settings(commands.Cog):
 
         cmd_text = "\n".join([
             f"• **일반 명령어 채널:** {self._format_channel(interaction.guild, data.get('command_channel_id'))}",
+            f"• **이모지 명령어 채널:** {self._format_channel(interaction.guild, data.get('emoji_command_channel_id'))}",
             f"• **티켓 패널 채널:** {self._format_channel(interaction.guild, data.get('ticket_panel_channel_id'))}",
             f"• **티켓 패널 메시지 ID:** `{data.get('ticket_panel_msg_id') or '미설정'}`",
         ])
+
+        # RolePanel Cog에서 다중 역할 패널 현황 조회
+        role_cog = self.bot.get_cog("RolePanel")
+        role_lines = []
+        if role_cog:
+            for p in role_cog._get_guild_panels(interaction.guild.id):
+                roles = role_cog._get_panel_roles(interaction.guild.id, p["panel_name"])
+                role_lines.append(
+                    f"• **{p['panel_name']}** ({p['title']}): {self._format_channel(interaction.guild, int(p['channel_id']))} · 역할 {len(roles)}개"
+                )
+        role_panel_text = "\n".join(role_lines) if role_lines else "미설정"
 
         embed = self._build_setting_embed(
             title=f"📋 {interaction.guild.name} 채널 설정 현황",
@@ -441,7 +535,8 @@ class Settings(commands.Cog):
             fields=[
                 {"name": "로그 채널", "value": log_text, "inline": False},
                 {"name": "기능 채널", "value": feature_text, "inline": False},
-                {"name": "명령어 및 패널 채널", "value": cmd_text, "inline": False},
+                {"name": "명령어 및 티켓 패널", "value": cmd_text, "inline": False},
+                {"name": "자동 역할 패널 목록", "value": role_panel_text, "inline": False},
             ],
             footer_text=f"Guild ID: {interaction.guild.id} | 누적 티켓: {data.get('ticket_count', 0)}",
         )

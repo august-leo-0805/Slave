@@ -17,7 +17,7 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 class Steam(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
         self.api_key = os.getenv("STEAM_API_KEY")
         self.web_api_base = "https://api.steampowered.com"
@@ -141,6 +141,30 @@ class Steam(commands.Cog):
             value=f"[스팀 전체 할인 페이지 바로가기]({self.store_base}/specials/?cc={region.lower()})",
             inline=False,
         )
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
+        return embed
+
+    def _build_steam_game_embed(self, interaction: discord.Interaction, game_info: dict) -> discord.Embed:
+        """스팀 게임 가격 및 동시 접속자 임베드를 구성합니다."""
+        embed = discord.Embed(
+            title=f"🎮 {game_info['name']}",
+            url=game_info["store_url"],
+            description=game_info["short_description"][:200] + ("..." if len(game_info["short_description"]) > 200 else ""),
+            color=0x808080,
+        )
+
+        if game_info.get("header_image"):
+            embed.set_image(url=game_info["header_image"])
+
+        ccu_text = f"**{game_info['ccu']:,}명**" if game_info.get("ccu") is not None else "집계 불가"
+
+        embed.add_field(name="💰 현재 가격", value=game_info["price_text"], inline=True)
+        embed.add_field(name="👥 현재 동시 접속자", value=ccu_text, inline=True)
+        embed.add_field(name="🇰🇷 한국어 지원", value=game_info["kr_support"], inline=True)
+        embed.add_field(name="🏢 개발사", value=game_info["developers"], inline=True)
+        embed.add_field(name="📅 출시일", value=game_info["release_date"], inline=True)
+        embed.add_field(name="🔗 상점 페이지", value=f"[Steam 바로가기]({game_info['store_url']})", inline=True)
+
         embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
@@ -427,6 +451,81 @@ class Steam(commands.Cog):
         discounted.sort(key=lambda x: x["discount_percent"], reverse=True)
         return discounted[:limit]
 
+    async def fetch_game_info(self, game_name: str) -> dict | None:
+        """스팀 상점 검색 + 상세 정보 + 실시간 동시 접속자 수를 조회합니다."""
+        async with aiohttp.ClientSession() as session:
+            # 1. 게임명으로 AppID 검색
+            search_url = f"{self.store_base}/api/storesearch/"
+            search_params = {"term": game_name, "l": "korean", "cc": "KR"}
+            async with session.get(search_url, params=search_params) as resp:
+                if resp.status != 200:
+                    return None
+                search_data = await resp.json()
+
+            items = search_data.get("items") or []
+            if not items:
+                return None
+
+            app_id = items[0]["id"]
+
+            # 2. 상점 상세 정보 (가격, 할인율, 개발사 등)
+            detail_url = f"{self.store_base}/api/appdetails"
+            detail_params = {"appids": str(app_id), "l": "korean", "cc": "KR"}
+            async with session.get(detail_url, params=detail_params) as resp:
+                if resp.status != 200:
+                    return None
+                detail_res = await resp.json()
+
+            app_block = detail_res.get(str(app_id)) or {}
+            if not app_block.get("success"):
+                return None
+
+            info = app_block.get("data") or {}
+
+            # 가격 포맷팅
+            if info.get("is_free"):
+                price_text = "무료 플레이"
+            elif info.get("price_overview"):
+                po = info["price_overview"]
+                discount = po.get("discount_percent", 0)
+                final_fmt = po.get("final_formatted", "")
+                initial_fmt = po.get("initial_formatted", "")
+                if discount > 0:
+                    price_text = f"~~{initial_fmt}~~ → **{final_fmt}** (`-{discount}%`)"
+                else:
+                    price_text = f"**{final_fmt}**"
+            else:
+                release_info = info.get("release_date") or {}
+                price_text = "출시 예정 (가격 미정)" if release_info.get("coming_soon") else "상점 가격 정보 없음"
+
+            # 3. 실시간 동시 접속자 수 조회
+            ccu = None
+            ccu_url = f"{self.web_api_base}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
+            async with session.get(ccu_url, params={"appid": str(app_id)}) as resp:
+                if resp.status == 200:
+                    ccu_data = await resp.json()
+                    resp_body = ccu_data.get("response") or {}
+                    if resp_body.get("result") == 1:
+                        ccu = resp_body.get("player_count")
+
+            developers = ", ".join(info.get("developers") or []) or "알 수 없음"
+            release_date = (info.get("release_date") or {}).get("date") or "미정"
+            supported_langs = info.get("supported_languages") or ""
+            kr_support = "지원함 ✅" if "한국어" in supported_langs else "미지원 ❌"
+
+            return {
+                "app_id": app_id,
+                "name": info.get("name") or items[0].get("name", game_name),
+                "header_image": info.get("header_image"),
+                "short_description": info.get("short_description") or "",
+                "price_text": price_text,
+                "ccu": ccu,
+                "developers": developers,
+                "release_date": release_date,
+                "kr_support": kr_support,
+                "store_url": f"{self.store_base}/app/{app_id}/",
+            }
+
     @staticmethod
     def _format_price(amount: int, currency: str) -> str:
         if currency == "KRW":
@@ -437,15 +536,31 @@ class Steam(commands.Cog):
 
     @steam_group.command(name="user", description="스팀 유저 프로필 및 최근 플레이 정보를 조회합니다.")
     @app_commands.describe(
-        query="Steam ID(64비트), 커스텀 URL 이름, 또는 프로필 링크",
+        query="Steam ID(64비트), 커스텀 URL, 프로필 링크 (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
         force_update="캐시를 무시하고 강제 갱신 여부",
     )
-    async def steam_user(self, interaction: discord.Interaction, query: str, force_update: bool = False):
+    async def steam_user(self, interaction: discord.Interaction, query: str | None = None, user: discord.Member | None = None, force_update: bool = False):
         await interaction.response.defer()
 
         if not self.api_key:
             embed = self._build_notice_embed("❌ `STEAM_API_KEY`가 설정되지 않았습니다.")
             return await interaction.followup.send(embed=embed, ephemeral=True)
+
+        if not query:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "steam") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                embed = self._build_notice_embed(
+                    f"❌ {who}의 연동된 Steam 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `query`를 직접 입력해 주세요."
+                )
+                return await interaction.followup.send(embed=embed, ephemeral=True)
+
+            query = linked["account_id"]
 
         cache_key = f"steam user - {query.strip().lower()}"
         cached_entry = self.cache.get(cache_key) if (self.cache and not force_update) else None
@@ -536,6 +651,30 @@ class Steam(commands.Cog):
         embed = self._build_featured_sales_embed(interaction=interaction, region=region, lines=lines)
         await interaction.followup.send(embed=embed)
 
+    @steam_group.command(name="game", description="스팀 게임의 현재 가격, 할인율 및 실시간 동시 접속자 수를 조회합니다.")
+    @app_commands.describe(
+        name="검색할 게임 이름 (예: 배틀그라운드, Elden Ring, Palworld)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
+    async def steam_game(self, interaction: discord.Interaction, name: str, force_update: bool = False):
+        await interaction.response.defer()
 
-async def setup(bot: commands.Bot):
+        cleaned_name = name.strip()
+        cache_key = f"steam game - {cleaned_name.lower()}"
+        cached_entry = self.cache.get(cache_key, ttl=1800) if (self.cache and not force_update) else None
+        game_info = cached_entry.get("data") if cached_entry else None
+
+        if not game_info:
+            game_info = await self.fetch_game_info(cleaned_name)
+            if not game_info:
+                embed = self._build_notice_embed(f"❌ **{cleaned_name}**에 해당하는 스팀 게임을 찾을 수 없습니다.")
+                return await interaction.followup.send(embed=embed, ephemeral=True)
+
+            if self.cache:
+                self.cache.set(cache_key, {"data": game_info})
+
+        embed = self._build_steam_game_embed(interaction=interaction, game_info=game_info)
+        await interaction.followup.send(embed=embed)
+
+async def setup(bot):
     await bot.add_cog(Steam(bot))

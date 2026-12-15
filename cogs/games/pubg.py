@@ -37,7 +37,7 @@ class PUBG(commands.Cog):
             {"name": "판수", "value": f"{stats_content['rounds']}회", "inline": True},
             {"name": "K/D", "value": f"**{stats_content['kd']}**", "inline": True},
             {"name": "평균 딜량(ADR)", "value": f"{stats_content['adr']}", "inline": True},
-            {"name": "승률 / Top10", "value": f"{stats_content['win_rate']} / {stats_content['top10']}", "inline": True,},
+            {"name": "승률 / Top10", "value": f"{stats_content['win_rate']} / {stats_content['top10']}", "inline": True},
             {"name": "🔗 상세 전적", "value": f"[전적 보러가기](https://dak.gg/pubg/profile/{platform}/{nickname})", "inline": False},
         ])
 
@@ -96,7 +96,7 @@ class PUBG(commands.Cog):
             damage = game_stats.get('damageDealt', 0)
             top10s = game_stats.get('top10s', 0)
             deaths = rounds - wins
-            
+
             processed_data = {
                 "nickname": target_nick,
                 "platform": platform,
@@ -124,10 +124,45 @@ class PUBG(commands.Cog):
         app_commands.Choice(name="듀오", value="duo"),
         app_commands.Choice(name="스쿼드", value="squad"),
     ])
-    @app_commands.describe(nickname="배틀그라운드 닉네임", platform="플랫폼 (기본값: steam)", mode="게임 모드 (기본값: squad)", rank="경쟁전 여부 (기본값: False)", force_update="캐시를 무시하고 강제 갱신 여부")
-    async def pubg_stats(self, interaction: discord.Interaction, nickname: str, platform: str = "steam", mode: str = "squad", rank: bool = False, force_update: bool = False):
+    @app_commands.describe(
+        nickname="배틀그라운드 닉네임 (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        platform="플랫폼 (기본값: steam)",
+        mode="게임 모드 (기본값: squad)",
+        rank="경쟁전 여부 (기본값: False)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
+    async def pubg_stats(
+        self,
+        interaction: discord.Interaction,
+        nickname: str | None = None,
+        user: discord.Member | None = None,
+        platform: str | None = None,
+        mode: str = "squad",
+        rank: bool = False,
+        force_update: bool = False,
+    ):
         await interaction.response.defer(ephemeral=False)
-        
+
+        if not nickname:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "pubg") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                return await interaction.followup.send(
+                    f"❌ {who}의 연동된 PUBG 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `nickname`을 직접 입력해 주세요.",
+                    ephemeral=True,
+                )
+
+            nickname = linked["account_id"]
+            if not platform:
+                platform = linked.get("sub_info") or "steam"
+
+        platform = platform or "steam"
+
         is_ranked = rank
         if is_ranked and mode != "squad":
             return await interaction.followup.send("랭크 조회는 스쿼드만 가능합니다.", ephemeral=True)
@@ -175,6 +210,7 @@ class PUBG(commands.Cog):
 
         embed = self._build_pubg_profile_embed(interaction=interaction, nickname=nickname, platform=platform, actual_mode=actual_mode, is_ranked=is_ranked, stats_content=stats_content)
         return await interaction.followup.send(embed=embed)
+
 
 async def setup(bot):
     await bot.add_cog(PUBG(bot))

@@ -89,7 +89,7 @@ class TFT(commands.Cog):
 
     async def fetch_tft_data(self, platform, name, tag):
         routing = self.region_map.get(platform, 'asia')
-        
+
         routing_base = f"https://{routing}.api.riotgames.com"
         platform_base = f"https://{platform}.api.riotgames.com"
 
@@ -142,9 +142,40 @@ class TFT(commands.Cog):
         app_commands.Choice(name="EUW (서유럽)", value="euw"),
         app_commands.Choice(name="EUNE (북동유럽)", value="eune"),
     ])
-    @app_commands.describe(riot_id="라이엇 ID (예: Hide on bush#KR1)", platform="서버 지역 (기본값: KR)", force_update="캐시를 무시하고 강제 갱신 여부")
-    async def tft_stats(self, interaction: discord.Interaction, riot_id: str, platform: str = "kr", force_update: bool = False):
+    @app_commands.describe(
+        riot_id="라이엇 ID (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        platform="서버 지역 (기본값: KR)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
+    async def tft_stats(
+        self,
+        interaction: discord.Interaction,
+        riot_id: str | None = None,
+        user: discord.Member | None = None,
+        platform: str | None = None,
+        force_update: bool = False,
+    ):
         await interaction.response.defer()
+
+        if not riot_id:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "riot") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                embed = self._build_notice_embed(
+                    f"❌ {who}의 연동된 Riot 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `riot_id`를 직접 입력해 주세요."
+                )
+                return await interaction.followup.send(embed=embed, ephemeral=True)
+
+            riot_id = linked["account_id"]
+            if not platform:
+                platform = linked.get("sub_info") or "kr"
+
+        platform = platform or "kr"
 
         if "#" not in riot_id:
             embed = self._build_notice_embed("💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.")
@@ -196,6 +227,7 @@ class TFT(commands.Cog):
         embed = self._build_tft_profile_embed(interaction=interaction, riot_id=riot_id, platform_code=platform_code, ddragon_version=ddragon_version, icon=icon, data=data)
 
         await interaction.followup.send(embed=embed)
+
 
 async def setup(bot):
     await bot.add_cog(TFT(bot))

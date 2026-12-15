@@ -10,7 +10,7 @@ load_dotenv()
 
 
 class GitHub(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
         self.api_key = os.getenv("GITHUB_API_KEY")
         self.base_url = "https://api.github.com"
@@ -39,7 +39,6 @@ class GitHub(commands.Cog):
             url=user_data["html_url"],
             description=user_data.get("bio") or "소개글 없음",
             color=0x808080,
-            timestamp=discord.utils.utcnow(),
         )
         embed.set_thumbnail(url=user_data["avatar_url"])
 
@@ -126,5 +125,5 @@ class GitHub(commands.Cog):
         await interaction.followup.send(embed=embed)
 
 
-async def setup(bot: commands.Bot):
+async def setup(bot):
     await bot.add_cog(GitHub(bot))

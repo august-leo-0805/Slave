@@ -34,7 +34,7 @@ class Slave(commands.Bot):
             cogs_path.mkdir(parents=True, exist_ok=True)
             print("📂 'cogs' 폴더가 없어 새로 생성합니다.")
 
-        priority_names = {"cache", "settings", "logger"}
+        priority_names = {"database", "cache", "settings", "logger", "account"}
 
         def sort_key(path: Path):
             stem = path.stem.lower()

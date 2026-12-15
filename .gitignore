@@ -20,8 +20,10 @@ dist/
 
 # Environments (Virtual Environments)
 .env
+.env.*
+!.env.example
 .envrc
-.venv
+.venv/
 env/
 venv/
 ENV/
@@ -36,6 +38,7 @@ ENV/
 
 # Discord.py & Bot Logs
 *.log
+data/temp_log_files/
 
 # SQLite Databases (keep menu.db, ignore other DBs and temp files)
 *.db

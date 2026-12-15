@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -77,7 +78,6 @@ class Ticket(commands.Cog):
         self.bot.add_view(TicketView(self.bot))
         self.bot.add_view(TicketCloseView(self.bot))
 
-        # 재시작 후 남아있는 open 티켓 채널들을 추적 목록에 등록
         now = datetime.now(timezone.utc)
         for guild in self.bot.guilds:
             for ch in guild.text_channels:
@@ -107,6 +107,36 @@ class Ticket(commands.Cog):
     async def before_auto_close_loop(self):
         await self.bot.wait_until_ready()
 
+    async def _export_ticket_transcript(self, channel: discord.TextChannel, reason: str) -> str:
+        """티켓 채널의 전체 대화 내용을 텍스트 문자열로 추출합니다."""
+        kst = ZoneInfo("Asia/Seoul")
+        lines = [
+            "========================================",
+            f"서버: {channel.guild.name} ({channel.guild.id})",
+            f"티켓 채널: #{channel.name} ({channel.id})",
+            f"종료 사유: {reason}",
+            f"추출 시각: {datetime.now(kst).strftime('%Y-%m-%d %H:%M:%S KST')}",
+            "========================================\n",
+        ]
+
+        async for msg in channel.history(limit=None, oldest_first=True):
+            created_kst = msg.created_at.astimezone(kst).strftime("%Y-%m-%d %H:%M:%S")
+            author_tag = f"{msg.author.display_name} ({msg.author} | {msg.author.id})"
+            content = msg.content.strip() if msg.content else ""
+
+            if not content and msg.embeds:
+                embed_titles = [e.title or e.description or "(임베드)" for e in msg.embeds]
+                content = f"[임베드] {' / '.join(embed_titles)}"
+            elif not content:
+                content = "(텍스트 없음)"
+
+            lines.append(f"[{created_kst}] {author_tag}: {content}")
+
+            for att in msg.attachments:
+                lines.append(f"    └ 첨부파일: {att.filename} ({att.url})")
+
+        return "\n".join(lines)
+
     async def close_ticket_channel(self, channel: discord.TextChannel, reason: str, is_timeout: bool = False):
         if not channel or not isinstance(channel, discord.TextChannel):
             return
@@ -116,6 +146,41 @@ class Ticket(commands.Cog):
             return
 
         guild = channel.guild
+        original_name = channel.name
+
+        try:
+            transcript_text = await self._export_ticket_transcript(channel, reason)
+            cache_cog = self.bot.get_cog("CacheManager")
+            logger_cog = self.bot.get_cog("Logger")
+
+            backup_path = None
+            if cache_cog:
+                backup_path = cache_cog.save_ticket_backup(
+                    guild_id=guild.id,
+                    channel_id=channel.id,
+                    channel_name=original_name,
+                    transcript_text=transcript_text,
+                    retention_days=7,
+                )
+
+            if logger_cog:
+                log_embed = self._build_ticket_embed(
+                    title="📁 티켓 종료 및 대화 백업",
+                    fields=[
+                        {"name": "티켓 채널", "value": f"`#{original_name}`", "inline": True},
+                        {"name": "종료 사유", "value": reason, "inline": True},
+                        {"name": "디스크 보관", "value": "7일간 자동 보관 후 삭제", "inline": False},
+                    ],
+                )
+                discord_file = (
+                    discord.File(backup_path, filename=f"{original_name}_transcript.txt")
+                    if backup_path and backup_path.exists()
+                    else None
+                )
+                await logger_cog.send_log(guild, log_embed, type="ticket", file=discord_file)
+        except Exception as e:
+            print(f"⚠️ 티켓 백업 생성 중 오류: {e}")
+
         closed_category = discord.utils.get(guild.categories, name="closed")
         if not closed_category:
             try:
@@ -124,7 +189,7 @@ class Ticket(commands.Cog):
                 closed_category = None
 
         try:
-            await channel.edit(name=f"closed-{channel.name}", category=closed_category, reason=reason)
+            await channel.edit(name=f"closed-{original_name}", category=closed_category, reason=reason)
         except Exception:
             pass
 
@@ -153,7 +218,6 @@ class Ticket(commands.Cog):
         if not message.channel.name.startswith("ticket-"):
             return
 
-        # 활동 시각 갱신
         self.active_tickets[message.channel.id] = datetime.now(timezone.utc)
 
         fields = []
@@ -167,7 +231,7 @@ class Ticket(commands.Cog):
                     has_image = True
                 file_list.append(f"📄 {attachment.filename} ({round(attachment.size / 1024, 1)} KB)")
 
-            fields.append({"name": f"첨부파일 ({len(message.attachments)}개)", "value": "\n".join(file_list), "inline": False,})
+            fields.append({"name": f"첨부파일 ({len(message.attachments)}개)", "value": "\n".join(file_list), "inline": False})
 
         embed = self._build_ticket_embed(
             description=message.content or "(내용 없음)",

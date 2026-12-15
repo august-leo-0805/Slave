@@ -354,6 +354,61 @@ class Moderation(commands.Cog):
         embed = self._build_mod_embed(description="❌ 차단 목록에서 찾을 수 없습니다.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(name="clear", description="채팅 메시지를 일괄 삭제합니다.")
+    @app_commands.describe(amount="삭제할 메시지 개수 (1 ~ 100)", member="특정 유저의 메시지만 삭제할 경우 선택")
+    @app_commands.default_permissions(administrator=True)
+    async def clear_messages(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 100], member: discord.Member | None = None):
+        if not await self.check_channel(interaction):
+            return
+
+        if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
+            embed = self._build_mod_embed(description="❌ 메시지를 삭제할 수 없는 채널입니다.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        await interaction.response.defer(ephemeral=True)
+
+        def check_msg(msg: discord.Message) -> bool:
+            if member and msg.author.id != member.id:
+                return False
+            return True
+
+        try:
+            if member:
+                target_msgs = []
+                async for msg in interaction.channel.history(limit=100):
+                    if check_msg(msg):
+                        target_msgs.append(msg)
+                        if len(target_msgs) >= amount:
+                            break
+                await interaction.channel.delete_messages(target_msgs)
+                deleted_count = len(target_msgs)
+            else:
+                deleted = await interaction.channel.purge(limit=amount)
+                deleted_count = len(deleted)
+        except discord.Forbidden:
+            return await interaction.followup.send("❌ 메시지를 삭제할 권한이 없습니다.", ephemeral=True)
+        except discord.HTTPException as e:
+            return await interaction.followup.send(f"❌ 메시지 삭제 중 오류 발생 (14일 이상 지난 메시지는 일괄 삭제 불가): {e}", ephemeral=True)
+
+        target_desc = f"\n대상 유저: {member.mention}" if member else ""
+        embed = self._build_mod_embed(
+            title="🧹 메시지 일괄 삭제",
+            description=f"채널: {interaction.channel.mention}\n삭제된 메시지: **{deleted_count}개**{target_desc}",
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+        logger = self.bot.get_cog("Logger")
+        if logger:
+            log_embed = self._build_mod_embed(
+                title="🧹 메시지 일괄 삭제",
+                description=(
+                    f"실행자: {interaction.user.mention}\n"
+                    f"채널: {interaction.channel.mention}\n"
+                    f"삭제된 메시지: **{deleted_count}개**{target_desc}"
+                ),
+            )
+            await logger.send_log(interaction.guild, log_embed, type="punish")
+
 
 async def setup(bot):
     await bot.add_cog(Moderation(bot))

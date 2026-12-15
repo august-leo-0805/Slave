@@ -97,10 +97,34 @@ class Minecraft(commands.Cog):
         return data, None
 
     @app_commands.command(name="mcuser", description="마인크래프트 유저의 닉네임, 플랫폼, 스킨 정보를 조회합니다.")
-    @app_commands.describe(username="조회할 마인크래프트 닉네임", edition="에디션을 선택하세요 (JAVA 또는 BEDROCK)", force_update="캐시 강제 갱신 여부")
+    @app_commands.describe(
+        username="조회할 마인크래프트 닉네임 (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        edition="에디션을 선택하세요 (JAVA 또는 BEDROCK)",
+        force_update="캐시 강제 갱신 여부",
+    )
     @app_commands.choices(edition=[app_commands.Choice(name="Java Edition", value="JAVA"), app_commands.Choice(name="Bedrock Edition", value="BEDROCK")])
-    async def user_lookup(self, interaction: discord.Interaction, username: str, edition: str = "JAVA", force_update: bool = False):
+    async def user_lookup(self, interaction: discord.Interaction, username: str | None = None, user: discord.Member | None = None, edition: str | None = None, force_update: bool = False):
         await interaction.response.defer()
+
+        if not username:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "minecraft") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                return await interaction.followup.send(
+                    f"❌ {who}의 연동된 Minecraft 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `username`을 직접 입력해 주세요.",
+                    ephemeral=True,
+                )
+
+            username = linked["account_id"]
+            if not edition:
+                edition = linked.get("sub_info") or "JAVA"
+
+        edition = edition or "JAVA"
 
         cache_key = f"minecraft {edition.lower()} - {username.lower()}"
         stats = None
@@ -114,7 +138,7 @@ class Minecraft(commands.Cog):
             stats, error = await self.fetch_user_data(username, edition)
             if error:
                 return await interaction.followup.send(f"❌ {edition} 에디션에서 **{username}**님의 정보를 찾을 수 없습니다.", ephemeral=True)
-            
+
             self.cache.set(cache_key, {"data": stats})
 
         embed = self._build_user_embed(interaction=interaction, stats=stats)

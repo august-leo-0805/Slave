@@ -22,7 +22,7 @@ class Information(commands.Cog):
                 if isinstance(data.get("credit"), dict):
                     self.credit_data.update(data["credit"])
             except Exception as e:
-                print(f"⚠️ slave_data.json 로드 오류: {e}")
+                print(f"⚠️ bot_data.json 로드 오류: {e}")
 
     def _build_info_embed(self, title: str, description: str, color: int = 0x808080, fields: list[dict] | None = None, thumbnail_url: str | None = None, footer_text: str | None = None, footer_icon: str | None = None) -> discord.Embed:
         """도움말/크레딧용 신형 임베드를 구성합니다."""
@@ -35,96 +35,130 @@ class Information(commands.Cog):
             embed.set_footer(text=footer_text, icon_url=footer_icon)
         return embed
 
+    def _format_command_line(self, cmd: app_commands.Command) -> str:
+        """슬래시 명령어의 이름, 파라미터([필수], (선택)), 설명을 한 줄 문자열로 포맷팅합니다."""
+        params = []
+        for param in cmd.parameters:
+            if param.required:
+                params.append(f"[{param.display_name}]")
+            else:
+                params.append(f"({param.display_name})")
+
+        param_str = f" {' '.join(params)}" if params else ""
+        desc = cmd.description or "설명 없음"
+        return f"`/{cmd.qualified_name}{param_str}` : {desc}"
+
+    def _is_admin_command(self, cmd: app_commands.Command) -> bool:
+        """명령어 또는 상위 그룹에 관리자 권한 제한이 있는지 판별합니다."""
+        if cmd.default_permissions and cmd.default_permissions.administrator:
+            return True
+        if cmd.parent and cmd.parent.default_permissions and cmd.parent.default_permissions.administrator:
+            return True
+        return False
+
+    def _collect_commands(self) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        """등록된 앱 명령어 트리를 순회하여 일반/관리자 카테고리별로 자동 분류합니다."""
+        user_categories: dict[str, list[str]] = {
+            "✨ 유틸리티": [],
+            "🎮 게임 전적 및 정보": [],
+            "🎫 기타 및 문의": [],
+        }
+        admin_categories: dict[str, list[str]] = {
+            "🔨 서버 및 음성 제재": [],
+            "⚙️ 시스템 및 채널 설정": [],
+            "🎫 티켓 관리": [],
+            "🛠️ 기타 관리자 명령어": [],
+        }
+
+        mod_commands = {"mute", "unmute", "deafen", "undeafen", "vckick", "timeout", "untimeout", "kick", "ban", "unban"}
+
+        for item in self.bot.tree.get_commands():
+            if isinstance(item, app_commands.Group):
+                subcommands = [sub for sub in item.walk_commands() if isinstance(sub, app_commands.Command)]
+            elif isinstance(item, app_commands.Command):
+                subcommands = [item]
+            else:
+                continue
+
+            for cmd in subcommands:
+                cog = cmd.binding
+                module_name = cog.__module__ if cog else ""
+                line = self._format_command_line(cmd)
+                is_admin = self._is_admin_command(cmd)
+
+                if is_admin:
+                    if cmd.name in mod_commands:
+                        admin_categories["🔨 서버 및 음성 제재"].append(line)
+                    elif module_name.endswith(".settings") or cmd.root_parent and cmd.root_parent.name in {"set", "reset"}:
+                        admin_categories["⚙️ 시스템 및 채널 설정"].append(line)
+                    elif module_name.endswith(".ticket"):
+                        admin_categories["🎫 티켓 관리"].append(line)
+                    else:
+                        admin_categories["🛠️ 기타 관리자 명령어"].append(line)
+                else:
+                    if ".games." in module_name:
+                        user_categories["🎮 게임 전적 및 정보"].append(line)
+                    elif ".utility." in module_name:
+                        user_categories["✨ 유틸리티"].append(line)
+                    else:
+                        user_categories["🎫 기타 및 문의"].append(line)
+
+        user_categories = {k: sorted(v) for k, v in user_categories.items() if v}
+        admin_categories = {k: sorted(v) for k, v in admin_categories.items() if v}
+        return user_categories, admin_categories
+
+    def _add_chunked_fields(self, fields: list[dict], category_name: str, lines: list[str], limit: int = 1000):
+        """디스코드 Embed Field 글자 수 제한(1024자)을 넘지 않도록 안전하게 분할하여 추가합니다."""
+        chunk = []
+        current_len = 0
+        part = 1
+
+        for line in lines:
+            if current_len + len(line) + 1 > limit and chunk:
+                field_title = category_name if part == 1 else f"{category_name} ({part})"
+                fields.append({"name": field_title, "value": "\n".join(chunk), "inline": False})
+                chunk = [line]
+                current_len = len(line)
+                part += 1
+            else:
+                chunk.append(line)
+                current_len += len(line) + 1
+
+        if chunk:
+            field_title = category_name if part == 1 else f"{category_name} ({part})"
+            fields.append({"name": field_title, "value": "\n".join(chunk), "inline": False})
+
     def help_embed(self) -> discord.Embed:
         data = self.help_data
         avatar_url = self.bot.user.display_avatar.url if self.bot.user else None
+        user_categories, _ = self._collect_commands()
 
-        fields = [
-            {"name": "🆔 명령어 방식", "value": "`슬래시(/) 명령어 기반`", "inline": False},
-            {"name": "📖 도움말 명령어", "value": "`/help`", "inline": False},
-            {
-                "name": "✨ 유틸리티",
-                "value": (
-                    "`/choose` : 제시된 후보군 중 하나를 선택합니다.\n"
-                    "`/menu` : 메뉴를 추천해줍니다.\n"
-                    "`/kill` : 랜덤으로 마인크래프트 다잉 메시지를 출력합니다.\n"
-                    "`/github` : 깃허브 유저 정보를 조회합니다."
-                ),
-                "inline": False,
-            },
-            {
-                "name": "🎮 게임 전적 조회",
-                "value": (
-                    "`/er` : 이터널리턴 전적을 조회합니다.\n"
-                    "`/lol` : 리그오브레전드 전적을 조회합니다.\n"
-                    "`/mcuser` : 마인크래프트 유저 정보를 조회합니다.\n"
-                    "`/mcserver` : 마인크래프트 서버 정보를 조회합니다.\n"
-                    "`/pubg` : 배틀그라운드 전적을 조회합니다.\n"
-                    "`/tft` : 전략적팀전투(롤체) 유저 정보를 조회합니다.\n"
-                    "`/val` : 발로란트 유저 정보를 조회합니다."
-                ),
-                "inline": False,
-            },
-            {
-                "name": "⚙️ 서버 관리",
-                "value": "상세 명령어는 `/help is_admin:True`를 참고하세요.",
-                "inline": False,
-            },
-        ]
+        fields = []
+        for cat_name, lines in user_categories.items():
+            self._add_chunked_fields(fields, cat_name, lines)
+
+        fields.append({
+            "name": "⚙️ 서버 관리",
+            "value": "관리자 전용 명령어는 `/help is_admin:True`를 참고하세요.",
+            "inline": False,
+        })
 
         return self._build_info_embed(
             title=f"👋 {data.get('name', 'Bot')} 입니다.",
-            description=f"{data.get('greeting', '')}{data.get('summary', '')}",
+            description=f"{data.get('greeting', '')}\n{data.get('summary', '')}".strip(),
             fields=fields,
             thumbnail_url=avatar_url,
-            footer_text="상세 도움말은 /help를 입력하세요." if avatar_url else None,
+            footer_text="[필수] / (선택) 파라미터 | 상세 도움말: /help",
             footer_icon=avatar_url,
         )
 
     def admin_help_embed(self) -> discord.Embed:
         avatar_url = self.bot.user.display_avatar.url if self.bot.user else None
+        _, admin_categories = self._collect_commands()
 
-        fields = [
-            {
-                "name": "🔇 음성 제재",
-                "value": (
-                    "`/mute [유저] (시간)` : 마이크 차단\n"
-                    "`/unmute [유저]` : 마이크 해제\n"
-                    "`/vckick [유저] (사유)` : 음성 채널 강제 퇴장"
-                ),
-                "inline": False,
-            },
-            {
-                "name": "🔨 서버 제재",
-                "value": (
-                    "`/timeout [유저] [시간] (사유)` : 타임아웃\n"
-                    "`/kick [유저] (사유)` : 서버 추방\n"
-                    "`/ban [유저] (사유)` : 서버 차단\n"
-                    "`/unban [ID/닉네임]` : 차단 해제"
-                ),
-                "inline": False,
-            },
-            {
-                "name": "⚙️ 시스템 설정",
-                "value": (
-                    "`/set log [server/punish/ticket] [#채널]` : 로그 채널 설정\n"
-                    "`/set command [bot/ticket] [#채널]` : 명령어 채널 설정\n"
-                    "`/reset log [server/punish/ticket]` : 로그 채널 초기화\n"
-                    "`/reset command [bot/ticket]` : 명령어 채널 초기화\n"
-                    "`/reset all` : 모든 설정 초기화"
-                ),
-                "inline": False,
-            },
-            {
-                "name": "🎫 티켓 시스템",
-                "value": (
-                    "`/open` : 티켓 열기\n"
-                    "`/close` : 티켓 닫기 버튼 전송\n"
-                    "`/answer` : 답변을 임베드로 전송"
-                ),
-                "inline": False,
-            },
-        ]
+        fields = []
+        for cat_name, lines in admin_categories.items():
+            self._add_chunked_fields(fields, cat_name, lines)
 
         return self._build_info_embed(
             title="🛠️ 서버 관리자 명령어 가이드",
@@ -151,15 +185,15 @@ class Information(commands.Cog):
         avatar_url = self.bot.user.display_avatar.url if self.bot.user else None
 
         embed = self._build_info_embed(
-            title=f"Thanks for using {data['bot_name']}",
-            description=f"{data['bot_name']}를 함께 만들어주신 분들입니다.",
+            title=f"Thanks for using {data.get('bot_name')}",
+            description=f"{data.get('bot_name')}를 함께 만들어주신 분들입니다.",
             fields=[
-                {"name": "👤 Developer", "value": f"[@{data['developer']}](mailto:{data['contact']})", "inline": False},
-                {"name": "🎨 Illustrator", "value": f"@{data['illustrator']}", "inline": False},
-                {"name": "🤝 Supporter", "value": data["supporter"], "inline": False},
+                {"name": "👤 Developer", "value": f"[@{data.get('developer')}](mailto:{data.get('contact')})", "inline": False},
+                {"name": "🎨 Illustrator", "value": f"@{data.get('illustrator')}", "inline": False},
+                {"name": "🤝 Supporter", "value": data.get('supporter'), "inline": False},
             ],
             thumbnail_url=avatar_url,
-            footer_text=f"© 2026 {data['developer']} All rights reserved.",
+            footer_text=f"© 2026 {data.get('developer')} All rights reserved.",
         )
         await interaction.response.send_message(embed=embed)
 
@@ -176,8 +210,8 @@ class Information(commands.Cog):
     @app_commands.describe(is_admin="관리자 명령어 가이드 보기 여부")
     async def help(self, interaction: discord.Interaction, is_admin: bool = False):
         if is_admin and not interaction.user.guild_permissions.administrator:
-            return await interaction.response.send_message("❌ 관리자 명령어 가이드는 관리자만 확인할 수 있습니다.",ephemeral=True)
-        
+            return await interaction.response.send_message("❌ 관리자 명령어 가이드는 관리자만 확인할 수 있습니다.", ephemeral=True)
+
         await self.send_help(interaction, is_admin=is_admin)
 
     @app_commands.command(name="credit", description="봇 개발에 도움을 주신 분들입니다.")
@@ -185,5 +219,5 @@ class Information(commands.Cog):
         await self.send_credit(interaction)
 
 
-async def setup(bot: commands.Bot):
+async def setup(bot):
     await bot.add_cog(Information(bot))

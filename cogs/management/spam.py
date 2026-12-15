@@ -2,7 +2,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import sqlite3
 import discord
 from discord.ext import commands, tasks
 
@@ -14,11 +13,11 @@ class Spam(commands.Cog):
         data_dir = base_path / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
 
-        self.db_path = data_dir / "spam_bans.db"
+        db_cog = bot.get_cog("DatabaseManager")
+        self.db_path = db_cog.db_path
+        self.conn = db_cog.conn
         self.legacy_json_path = data_dir / "spam_ban.json"
 
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
         self._init_db()
         self._migrate_json_if_needed()
 
@@ -26,8 +25,6 @@ class Spam(commands.Cog):
 
     def cog_unload(self):
         self.check_temp_bans.cancel()
-        if self.conn:
-            self.conn.close()
 
     def _build_punish_embed(self, title: str, description: str, unban_or_end_timestamp: int, thumbnail_url: str | None = None, color: int = 0x808080) -> discord.Embed:
         """스팸/멘션 처벌 로그용 신형 임베드를 구성합니다."""
@@ -39,7 +36,6 @@ class Spam(commands.Cog):
 
     def _init_db(self):
         with self.conn:
-            self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute("""
                 CREATE TABLE IF NOT EXISTS spam_temp_bans (
                     guild_id TEXT NOT NULL,

@@ -34,7 +34,7 @@ class LOL(commands.Cog):
 
     def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
         """안내/오류용 신형 임베드를 생성합니다."""
-        return discord.Embed(description=description,  color=color)
+        return discord.Embed(description=description, color=color)
 
     def _build_lol_profile_embed(self, interaction: discord.Interaction, riot_id: str, platform_code: str, ddragon_version: str, icon: int, data: dict) -> discord.Embed:
         """LoL 전적 조회용 신형 임베드를 구성합니다."""
@@ -68,19 +68,19 @@ class LOL(commands.Cog):
             losses = len(recent_games) - wins
             r_text = "".join([f"{'🟢 승' if g['win'] else '🔴 패'} | **{g['champion']}** ({g['kills']}/{g['deaths']}/{g['assists']})\n" for g in recent_games])
             fields.append({"name": f"📊 최근 5경기 ({wins}승 {losses}패)", "value": r_text, "inline": False})
-        
+
         fields.append({"name": "🔗 상세 전적", "value": f"[전적 보러가기](https://www.op.gg/summoners/{opgg_region}/{encoded_id})", "inline": False})
 
         for field in fields:
             embed.add_field(name=field["name"], value=field["value"], inline=field["inline"])
 
-        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url,)
+        embed.set_footer(text=f"Requested by {interaction.user.name}", icon_url=interaction.user.display_avatar.url)
         return embed
 
     async def _request(self, session, base_url, endpoint):
         url = f"{base_url}{endpoint}"
         headers = {"X-Riot-Token": self.api_key}
-        
+
         try:
             async with session.get(url, headers=headers) as resp:
                 if resp.status == 200:
@@ -197,9 +197,40 @@ class LOL(commands.Cog):
         app_commands.Choice(name="EUW (서유럽)", value="euw"),
         app_commands.Choice(name="EUNE (북동유럽)", value="eune"),
     ])
-    @app_commands.describe(riot_id="라이엇 ID (예: Hide on bush#KR1)", platform="서버 지역 (기본값: KR)", force_update="캐시를 무시하고 강제 갱신 여부")
-    async def lol_stats(self, interaction: discord.Interaction, riot_id: str, platform: str = "kr", force_update: bool = False):
+    @app_commands.describe(
+        riot_id="라이엇 ID (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        platform="서버 지역 (기본값: KR)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
+    async def lol_stats(
+        self,
+        interaction: discord.Interaction,
+        riot_id: str | None = None,
+        user: discord.Member | None = None,
+        platform: str | None = None,
+        force_update: bool = False,
+    ):
         await interaction.response.defer()
+
+        if not riot_id:
+            account_cog = self.bot.get_cog("AccountManager")
+            target_member = user or interaction.user
+            linked = account_cog.get_account(target_member.id, "riot") if account_cog else None
+
+            if not linked:
+                who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
+                embed = self._build_notice_embed(
+                    f"❌ {who}의 연동된 Riot 계정이 없습니다.\n"
+                    "`/link` 명령어로 계정을 연동하거나 `riot_id`를 직접 입력해 주세요."
+                )
+                return await interaction.followup.send(embed=embed, ephemeral=True)
+
+            riot_id = linked["account_id"]
+            if not platform:
+                platform = linked.get("sub_info") or "kr"
+
+        platform = platform or "kr"
 
         if "#" not in riot_id:
             embed = self._build_notice_embed("💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.")
@@ -250,6 +281,7 @@ class LOL(commands.Cog):
 
         embed = self._build_lol_profile_embed(interaction=interaction, riot_id=riot_id, platform_code=platform_code, ddragon_version=ddragon_version, icon=icon, data=data)
         await interaction.followup.send(embed=embed)
+
 
 async def setup(bot):
     await bot.add_cog(LOL(bot))
