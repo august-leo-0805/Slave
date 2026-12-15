@@ -2,7 +2,7 @@ import os
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands, tasks
+from discord.ext import commands
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -18,9 +18,7 @@ class Twitch(commands.Cog):
         self.webhook_secret = os.getenv("TWITCH_WEBHOOK_SECRET")
 
         dashcloud_url = os.getenv("DASHCLOUD_BASE_URL").rstrip("/")
-        self.callback_url = f"{dashcloud_url}/twitch/callback"
-        self.events_poll_url = f"{dashcloud_url}/internal/events"
-        self.internal_secret = os.getenv("INTERNAL_SECRET")
+        self.callback_url = f"{dashcloud_url}/twitch/callback"  
 
         self.access_token: str | None = None
         self.session: aiohttp.ClientSession | None = None
@@ -56,43 +54,14 @@ class Twitch(commands.Cog):
         self.session = aiohttp.ClientSession()
         if self.client_id and self.client_secret:
             await self.refresh_app_access_token()
-        self.poll_twitch_events.start()
 
     async def cog_unload(self):
         """Cog 언로드 시 폴링 루프와 HTTP 세션을 정리합니다."""
-        self.poll_twitch_events.cancel()
         if self.session and not self.session.closed:
             await self.session.close()
 
     def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
         return discord.Embed(description=description, color=color)
-
-    # =========================================================================
-    # 백그라운드 폴링 루프 (Dashcloud 큐에서 이벤트 가져오기)
-    # =========================================================================
-
-    @tasks.loop(seconds=5.0)
-    async def poll_twitch_events(self):
-        """5초마다 Dashcloud 서버에 쌓인 트위치 방송 시작 이벤트를 가져옵니다."""
-        if not self.session or not self.conn:
-            return
-
-        headers = {"X-Internal-Secret": self.internal_secret}
-        try:
-            async with self.session.get(self.events_poll_url, headers=headers, timeout=5) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    events = data.get("events", [])
-                    for event in events:
-                        await self.dispatch_live_alert(event)
-                elif resp.status == 403:
-                    print("[Error] Dashcloud INTERNAL_SECRET이 일치하지 않습니다.")
-        except Exception as e:
-            print(f"[Warning] Dashcloud 이벤트 조회 실패: {e}")
-
-    @poll_twitch_events.before_loop
-    async def before_poll_twitch_events(self):
-        await self.bot.wait_until_ready()
 
     async def dispatch_live_alert(self, event_data: dict):
         """해당 스트리머를 구독 중인 모든 서버의 지정 채널에 방송 시작 알림을 전송합니다."""
