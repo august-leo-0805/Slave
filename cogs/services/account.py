@@ -3,12 +3,13 @@ from discord import app_commands
 from discord.ext import commands
 
 
-GAME_LABELS = {
+LABELS = {
     "riot": "Riot (LoL / TFT / 발로란트)",
     "er": "Eternal Return (이터널 리턴)",
     "pubg": "PUBG (배틀그라운드)",
     "steam": "Steam (스팀)",
     "minecraft": "Minecraft (마인크래프트)",
+    "github": "GitHub (깃허브)"
 }
 
 
@@ -23,209 +24,249 @@ class AccountManager(commands.Cog):
     def _init_db(self):
         with self.conn:
             self.conn.execute("""
-                CREATE TABLE IF NOT EXISTS user_game_accounts (
+                CREATE TABLE IF NOT EXISTS user_accounts (
                     user_id INTEGER NOT NULL,
-                    game_type TEXT NOT NULL,
+                    target TEXT NOT NULL,
                     account_id TEXT NOT NULL,
                     sub_info TEXT,
                     updated_at REAL NOT NULL,
-                    PRIMARY KEY (user_id, game_type)
+                    PRIMARY KEY (user_id, target)
                 )
             """)
 
-    def set_account(self, user_id: int, game_type: str, account_id: str, sub_info: str | None = None):
+    def set_account(self, user_id: int, target: str, account_id: str, sub_info: str | None = None):
         now = discord.utils.utcnow().timestamp()
         with self.conn:
             self.conn.execute(
                 """
-                INSERT INTO user_game_accounts (user_id, game_type, account_id, sub_info, updated_at)
+                INSERT INTO user_accounts (user_id, target, account_id, sub_info, updated_at)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(user_id, game_type) DO UPDATE SET
+                ON CONFLICT(user_id, target) DO UPDATE SET
                     account_id = excluded.account_id,
                     sub_info = excluded.sub_info,
                     updated_at = excluded.updated_at
                 """,
-                (user_id, game_type, account_id, sub_info, now),
+                (user_id, target, account_id, sub_info, now),
             )
 
-    def get_account(self, user_id: int, game_type: str) -> dict | None:
+    def get_account(self, user_id: int, target: str) -> dict | None:
         row = self.conn.execute(
-            "SELECT * FROM user_game_accounts WHERE user_id = ? AND game_type = ?",
-            (user_id, game_type),
+            "SELECT * FROM user_accounts WHERE user_id = ? AND target = ?",
+            (user_id, target),
         ).fetchone()
         return dict(row) if row else None
 
     def get_all_accounts(self, user_id: int) -> dict[str, dict]:
         rows = self.conn.execute(
-            "SELECT * FROM user_game_accounts WHERE user_id = ?",
+            "SELECT * FROM user_accounts WHERE user_id = ?",
             (user_id,),
         ).fetchall()
-        return {row["game_type"]: dict(row) for row in rows}
+        return {row["target"]: dict(row) for row in rows}
 
-    def delete_account(self, user_id: int, game_type: str) -> bool:
+    def delete_account(self, user_id: int, target: str) -> bool:
         with self.conn:
             cur = self.conn.execute(
-                "DELETE FROM user_game_accounts WHERE user_id = ? AND game_type = ?",
-                (user_id, game_type),
+                "DELETE FROM user_accounts WHERE user_id = ? AND target = ?",
+                (user_id, target),
             )
         return cur.rowcount > 0
 
-    @app_commands.command(name="link", description="내 디스코드 계정에 게임 계정을 연동합니다.")
+    async def _send_linked_embed(self, interaction: discord.Interaction, target: str, account_id: str, sub_info: str | None = None):
+        sub_tag = f" ({sub_info.upper()})" if sub_info and target != "steam" else ""
+        embed = discord.Embed(title="✅ 계정 연동 완료", description=f"**{LABELS[target]}**\n연동 정보: `{account_id}`{sub_tag}", color=0x808080,)
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    link_group = app_commands.Group(name="link", description="내 디스코드 계정에 외부 계정을 연동합니다.")
+
+    @link_group.command(name="riot", description="Riot 계정(LoL / TFT / 발로란트 공통)을 연동합니다.")
     @app_commands.choices(
-        game=[
-            app_commands.Choice(name="Riot ID (LoL / TFT / 발로란트 공통)", value="riot"),
-            app_commands.Choice(name="Eternal Return (이터널 리턴)", value="er"),
-            app_commands.Choice(name="PUBG (배틀그라운드)", value="pubg"),
-            app_commands.Choice(name="Steam (스팀)", value="steam"),
-            app_commands.Choice(name="Minecraft (마인크래프트)", value="minecraft"),
-        ],
-        region_or_platform=[
-            app_commands.Choice(name="KR / ASIA / Steam / Java (기본값)", value="default"),
-            app_commands.Choice(name="JP (Riot)", value="jp"),
-            app_commands.Choice(name="NA (Riot / ER)", value="na"),
-            app_commands.Choice(name="ASIA2 (ER)", value="asia2"),
-            app_commands.Choice(name="ASIA3 (ER)", value="asia3"),
-            app_commands.Choice(name="Kakao (PUBG)", value="kakao"),
-            app_commands.Choice(name="Bedrock (Minecraft)", value="BEDROCK"),
-        ],
-    )
-    @app_commands.describe(
-        game="연동할 게임 선택",
-        account_id="게임 닉네임 (Riot은 이름#태그, Steam은 ID 또는 프로필 URL)",
-        region_or_platform="서버/플랫폼 선택 (생략 시 KR / ASIA / Steam / Java 기본 적용)",
-    )
-    async def link_account(
-        self,
-        interaction: discord.Interaction,
-        game: str,
-        account_id: str,
-        region_or_platform: str = "default",
-    ):
-        await interaction.response.defer(ephemeral=True)
-        cleaned_id = account_id.strip()
-
-        if game == "riot":
-            if "#" not in cleaned_id:
-                return await interaction.followup.send(
-                    "❌ Riot ID는 `Hide on bush#KR1`처럼 태그(`#`)를 포함해 입력해 주세요.",
-                    ephemeral=True,
-                )
-            platform = "kr" if region_or_platform == "default" else region_or_platform.lower()
-            lol_cog = self.bot.get_cog("LOL")
-            if lol_cog:
-                name, tag = cleaned_id.rsplit("#", 1)
-                platform_code = lol_cog.platform_alias.get(platform, "kr")
-                res = await lol_cog.fetch_lol_data(platform_code, name.strip(), tag.strip())
-                if not res:
-                    return await interaction.followup.send(
-                        f"❌ **{cleaned_id}** 라이엇 계정을 찾을 수 없습니다. 닉네임과 태그를 확인해 주세요.",
-                        ephemeral=True,
-                    )
-            self.set_account(interaction.user.id, "riot", cleaned_id, sub_info=platform)
-
-        elif game == "er":
-            server = "asia" if region_or_platform == "default" else region_or_platform.lower()
-            if server not in ("asia", "asia2", "asia3", "na", "eu", "sa"):
-                server = "asia"
-            er_cog = self.bot.get_cog("EternalReturn")
-            if er_cog:
-                res = await er_cog.fetch_er_data(cleaned_id, server)
-                if res == "AMBIGUOUS":
-                    return await interaction.followup.send(
-                        f"⚠️ **{cleaned_id}** 닉네임이 여러 서버에 존재합니다. `region_or_platform`에서 서버(ASIA 등)를 지정해 주세요.",
-                        ephemeral=True,
-                    )
-                if not res:
-                    return await interaction.followup.send(
-                        f"❌ 이터널 리턴에서 **{cleaned_id}** 유저를 찾을 수 없습니다.",
-                        ephemeral=True,
-                    )
-                cleaned_id = res.get("nickname", cleaned_id)
-            self.set_account(interaction.user.id, "er", cleaned_id, sub_info=server)
-
-        elif game == "pubg":
-            platform = "steam" if region_or_platform == "default" else region_or_platform.lower()
-            if platform not in ("steam", "kakao", "psn", "xbox"):
-                platform = "steam"
-            self.set_account(interaction.user.id, "pubg", cleaned_id, sub_info=platform)
-
-        elif game == "steam":
-            steam_cog = self.bot.get_cog("Steam")
-            resolved_id = cleaned_id
-            if steam_cog:
-                sid = await steam_cog.resolve_steam_id(cleaned_id)
-                if not sid:
-                    return await interaction.followup.send(
-                        f"❌ **{cleaned_id}** 스팀 프로필을 찾을 수 없습니다.",
-                        ephemeral=True,
-                    )
-                resolved_id = sid
-            self.set_account(interaction.user.id, "steam", resolved_id, sub_info=cleaned_id)
-
-        elif game == "minecraft":
-            edition = "JAVA" if region_or_platform == "default" else region_or_platform.upper()
-            if edition not in ("JAVA", "BEDROCK"):
-                edition = "JAVA"
-            mc_cog = self.bot.get_cog("Minecraft")
-            if mc_cog:
-                stats, err = await mc_cog.fetch_user_data(cleaned_id, edition)
-                if err:
-                    return await interaction.followup.send(
-                        f"❌ {edition} 에디션에서 **{cleaned_id}** 유저를 찾을 수 없습니다.",
-                        ephemeral=True,
-                    )
-                cleaned_id = stats["name"]
-            self.set_account(interaction.user.id, "minecraft", cleaned_id, sub_info=edition)
-
-        embed = discord.Embed(
-            title="✅ 게임 계정 연동 완료",
-            description=f"**{GAME_LABELS[game]}**\n연동 정보: `{cleaned_id}`",
-            color=0x808080,
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-    @app_commands.command(name="unlink", description="연동된 게임 계정을 해제합니다.")
-    @app_commands.choices(
-        game=[
-            app_commands.Choice(name="Riot ID (LoL / TFT / 발로란트)", value="riot"),
-            app_commands.Choice(name="Eternal Return (이터널 리턴)", value="er"),
-            app_commands.Choice(name="PUBG (배틀그라운드)", value="pubg"),
-            app_commands.Choice(name="Steam (스팀)", value="steam"),
-            app_commands.Choice(name="Minecraft (마인크래프트)", value="minecraft"),
+        server=[
+            app_commands.Choice(name="KR (기본값)", value="kr"),
+            app_commands.Choice(name="JP", value="jp"),
+            app_commands.Choice(name="NA", value="na"),
         ]
     )
-    async def unlink_account(self, interaction: discord.Interaction, game: str):
-        deleted = self.delete_account(interaction.user.id, game)
-        if not deleted:
-            return await interaction.response.send_message(
-                f"❌ **{GAME_LABELS[game]}** 계정이 연동되어 있지 않습니다.",
-                ephemeral=True,
-            )
-        await interaction.response.send_message(
-            f"🗑️ **{GAME_LABELS[game]}** 계정 연동이 해제되었습니다.",
-            ephemeral=True,
-        )
+    @app_commands.describe(riot_id="라이엇 ID (예: Hide on bush#KR1)", server="서버 선택 (생략 시 KR)")
+    async def link_riot(self, interaction: discord.Interaction, riot_id: str, server: str = "kr"):
+        await interaction.response.defer()
+        cleaned_id = riot_id.strip()
 
-    @app_commands.command(name="profile", description="본인 또는 다른 유저의 연동된 게임 계정 프로필을 확인합니다.")
+        if "#" not in cleaned_id:
+            return await interaction.followup.send("❌ Riot ID는 `Hide on bush#KR1`처럼 태그(`#`)를 포함해 입력해 주세요.", ephemeral=True)
+
+        name, tag = (part.strip() for part in cleaned_id.rsplit("#", 1))
+        if not name or not tag:
+            return await interaction.followup.send("❌ Riot ID 형식이 올바르지 않습니다. `Hide on bush#KR1`처럼 입력해 주세요.", ephemeral=True)
+
+        lol_cog = self.bot.get_cog("LOL")
+        if lol_cog:
+            platform_code = lol_cog.platform_alias.get(server, "kr")
+            res = await lol_cog.fetch_lol_data(platform_code, name, tag)
+            if not res:
+                return await interaction.followup.send(f"❌ **{cleaned_id}** 라이엇 계정을 찾을 수 없습니다. 닉네임과 태그를 확인해 주세요.", ephemeral=True)
+
+        self.set_account(interaction.user.id, "riot", cleaned_id, sub_info=server)
+        await self._send_linked_embed(interaction, "riot", cleaned_id, server)
+
+    @link_group.command(name="er", description="이터널 리턴 계정을 연동합니다.")
+    @app_commands.choices(
+        server=[
+            app_commands.Choice(name="ASIA (기본값)", value="asia"),
+            app_commands.Choice(name="ASIA2", value="asia2"),
+            app_commands.Choice(name="ASIA3", value="asia3"),
+            app_commands.Choice(name="NA", value="na"),
+            app_commands.Choice(name="EU", value="eu"),
+            app_commands.Choice(name="SA", value="sa"),
+        ]
+    )
+    @app_commands.describe(nickname="이터널 리턴 닉네임", server="서버 선택 (생략 시 ASIA)")
+    async def link_er(self, interaction: discord.Interaction, nickname: str, server: str = "asia"):
+        await interaction.response.defer()
+        cleaned_id = nickname.strip()
+
+        er_cog = self.bot.get_cog("EternalReturn")
+        if er_cog:
+            res = await er_cog.fetch_er_data(cleaned_id, server)
+            if res == "AMBIGUOUS":
+                return await interaction.followup.send(f"⚠️ **{cleaned_id}** 닉네임이 여러 서버에 존재합니다. `server` 옵션에서 서버(ASIA 등)를 지정해 주세요.", ephemeral=True)
+            if not res:
+                return await interaction.followup.send(
+                    f"❌ 이터널 리턴에서 **{cleaned_id}** 유저를 찾을 수 없습니다.", ephemeral=True)
+            cleaned_id = res.get("nickname", cleaned_id)
+
+        self.set_account(interaction.user.id, "er", cleaned_id, sub_info=server)
+        await self._send_linked_embed(interaction, "er", cleaned_id, server)
+
+    @link_group.command(name="pubg", description="배틀그라운드 계정을 연동합니다.")
+    @app_commands.choices(
+        platform=[
+            app_commands.Choice(name="Steam (기본값)", value="steam"),
+            app_commands.Choice(name="Kakao", value="kakao"),
+            app_commands.Choice(name="PSN", value="psn"),
+            app_commands.Choice(name="Xbox", value="xbox"),
+        ]
+    )
+    @app_commands.describe(nickname="PUBG 인게임 닉네임", platform="플랫폼 선택 (생략 시 Steam)")
+    async def link_pubg(self, interaction: discord.Interaction, nickname: str, platform: str = "steam"):
+        await interaction.response.defer()
+        cleaned_id = nickname.strip()
+
+        pubg_cog = self.bot.get_cog("PUBG")
+        if pubg_cog:
+            res = await pubg_cog.fetch_pubg_data(target_nick=cleaned_id, platform=platform)
+            if not res:
+                return await interaction.followup.send(f"❌ **{platform.upper()}** 플랫폼에서 **{cleaned_id}** 유저를 찾을 수 없습니다.", ephemeral=True)
+            cleaned_id = res.get("nickname", cleaned_id)
+
+        self.set_account(interaction.user.id, "pubg", cleaned_id, sub_info=platform)
+        await self._send_linked_embed(interaction, "pubg", cleaned_id, platform)
+
+    @link_group.command(name="steam", description="Steam 계정을 연동합니다.")
+    @app_commands.describe(profile="Steam ID 또는 프로필 URL")
+    async def link_steam(self, interaction: discord.Interaction, profile: str):
+        await interaction.response.defer()
+        cleaned_id = profile.strip()
+
+        steam_cog = self.bot.get_cog("Steam")
+        resolved_id = cleaned_id
+        if steam_cog:
+            sid = await steam_cog.resolve_steam_id(cleaned_id)
+            if not sid:
+                return await interaction.followup.send(f"❌ **{cleaned_id}** 스팀 프로필을 찾을 수 없습니다.", ephemeral=True)
+            resolved_id = sid
+        self.set_account(interaction.user.id, "steam", resolved_id, sub_info=cleaned_id)
+        await self._send_linked_embed(interaction, "steam", resolved_id)
+
+    @link_group.command(name="minecraft", description="마인크래프트 계정을 연동합니다.")
+    @app_commands.choices(
+        edition=[
+            app_commands.Choice(name="Java (기본값)", value="JAVA"),
+            app_commands.Choice(name="Bedrock", value="BEDROCK"),
+        ]
+    )
+    @app_commands.describe(username="마인크래프트 닉네임", edition="에디션 선택 (생략 시 Java)")
+    async def link_minecraft(self, interaction: discord.Interaction, username: str, edition: str = "JAVA"):
+        await interaction.response.defer()
+        cleaned_id = username.strip()
+
+        mc_cog = self.bot.get_cog("Minecraft")
+        if mc_cog:
+            stats, err = await mc_cog.fetch_user_data(cleaned_id, edition)
+            if err:
+                return await interaction.followup.send(f"❌ {edition} 에디션에서 **{cleaned_id}** 유저를 찾을 수 없습니다.", ephemeral=True)
+
+            cleaned_id = stats["name"]
+
+        self.set_account(interaction.user.id, "minecraft", cleaned_id, sub_info=edition)
+        await self._send_linked_embed(interaction, "minecraft", cleaned_id, edition)
+
+    @link_group.command(name="github", description="깃허브 계정을 연동합니다.")
+    @app_commands.describe(username="깃허브 ID")
+    async def link_github(self, interaction: discord.Interaction, username: str):
+        await interaction.response.defer()
+        cleaned_id = username.strip().lstrip("@")
+
+        github_cog = self.bot.get_cog("GitHub")
+        if github_cog:
+            res = await github_cog.fetch_user_data(cleaned_id)
+            if not res:
+                return await interaction.followup.send(f"❌ **{cleaned_id}** 깃허브 계정을 찾을 수 없습니다.", ephemeral=True)
+            cleaned_id = res.get("login", cleaned_id)
+
+        self.set_account(interaction.user.id, "github", cleaned_id)
+        await self._send_linked_embed(interaction, "github", cleaned_id)
+
+    @app_commands.command(name="unlink", description="연동된 계정을 해제합니다.")
+    @app_commands.describe(target="연동 해제할 계정 선택")
+    async def unlink_account(self, interaction: discord.Interaction, target: str):
+        accounts = self.get_all_accounts(interaction.user.id)
+        if not accounts:
+            return await interaction.response.send_message("연동된 계정이 없습니다.", ephemeral=True)
+        if target not in LABELS:
+            return await interaction.response.send_message("❌ 올바른 계정을 자동완성 목록에서 선택해 주세요.", ephemeral=True)
+
+        deleted = self.delete_account(interaction.user.id, target)
+        if not deleted:
+            return await interaction.response.send_message(f"❌ **{LABELS[target]}** 계정이 연동되어 있지 않습니다.", ephemeral=True)
+        await interaction.response.send_message(f"🗑️ **{LABELS[target]}** 계정 연동이 해제되었습니다.", ephemeral=True)
+
+    @unlink_account.autocomplete("target")
+    async def unlink_target_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        accounts = self.get_all_accounts(interaction.user.id)
+        current_lower = current.lower()
+        choices = []
+
+        for target_key, label in LABELS.items():
+            acc = accounts.get(target_key)
+            if not acc:
+                continue
+            display = f"{label} — {acc['account_id']}"
+            if current_lower and current_lower not in target_key.lower() and current_lower not in display.lower():
+                continue
+            choices.append(app_commands.Choice(name=display[:100], value=target_key))
+
+        return choices[:25]
+
+    @app_commands.command(name="profile", description="본인 또는 다른 유저의 연동된 계정 프로필을 확인합니다.")
     @app_commands.describe(user="조회할 유저 (생략 시 본인 프로필 조회)")
     async def view_profile(self, interaction: discord.Interaction, user: discord.Member | None = None):
         target = user or interaction.user
         accounts = self.get_all_accounts(target.id)
 
-        embed = discord.Embed(title=f"🎮 {target.display_name}님의 게임 프로필", color=0x808080)
+        embed = discord.Embed(title=f"🎮 {target.display_name}'s profile", color=0x808080)
         embed.set_thumbnail(url=target.display_avatar.url)
 
         if not accounts:
-            embed.description = (
-                "연동된 게임 계정이 없습니다.\n"
-                "`/link` 명령어로 계정을 등록하면 닉네임 없이 바로 전적을 조회할 수 있습니다."
-            )
+            embed.description = ("연동된 계정이 없습니다.\n`/link <target>` 명령어로 계정을 등록하면 닉네임 없이 바로 전적을 조회할 수 있습니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=(user is None))
 
         cache = self.bot.get_cog("CacheManager")
 
-        for game_key, label in GAME_LABELS.items():
-            acc = accounts.get(game_key)
+        for target_key, label in LABELS.items():
+            acc = accounts.get(target_key)
             if not acc:
                 continue
 
@@ -233,7 +274,7 @@ class AccountManager(commands.Cog):
             sub = acc.get("sub_info") or ""
             extra_info = ""
 
-            if game_key == "riot" and cache:
+            if target_key == "riot" and cache:
                 plat = sub or "kr"
                 lol_cache = cache.get(f"lol {plat} - {acc_id}", ttl=86400)
                 val_cache = cache.get(f"valorant - {acc_id}", ttl=86400)
@@ -249,7 +290,7 @@ class AccountManager(commands.Cog):
                 if tiers:
                     extra_info = f"\n└ 캐시 티어: {' / '.join(tiers)}"
 
-            elif game_key == "er" and cache:
+            elif target_key == "er" and cache:
                 srv = sub or "asia"
                 er_cache = cache.get(f"er {srv} - {acc_id.lower()}", ttl=86400)
                 if er_cache:
@@ -259,7 +300,7 @@ class AccountManager(commands.Cog):
                     if tier and tier != "Unranked":
                         extra_info = f"\n└ 캐시 티어: **{tier}** ({mmr} MMR)"
 
-            sub_tag = f" ({sub.upper()})" if sub and game_key != "steam" else ""
+            sub_tag = f" ({sub.upper()})" if sub and target_key != "steam" else ""
             embed.add_field(name=label, value=f"`{acc_id}`{sub_tag}{extra_info}", inline=False)
 
         embed.set_footer(text="전적 조회 시 닉네임을 비워두면 연동된 계정으로 자동 조회됩니다.")
