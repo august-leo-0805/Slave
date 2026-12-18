@@ -365,7 +365,7 @@ class Moderation(commands.Cog):
             embed = self._build_mod_embed(description="❌ 메시지를 삭제할 수 없는 채널입니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         def check_msg(msg: discord.Message) -> bool:
             if member and msg.author.id != member.id:

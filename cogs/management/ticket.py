@@ -23,7 +23,7 @@ class TicketCloseView(discord.ui.View):
             await ticket_cog.close_ticket_channel(interaction.channel, reason="관리자/사용자 종료")
 
         if not interaction.response.is_done():
-            await interaction.response.defer(ephemeral=True)
+            await interaction.response.defer()
         self.stop()
 
 
@@ -38,7 +38,7 @@ class TicketView(discord.ui.View):
         if not ticket_cog:
             return await interaction.response.send_message("❌ 티켓 시스템에 오류가 발생했습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         panel_category = interaction.channel.category if interaction.channel else None
         try:
             channel = await ticket_cog.open_ticket_logic(interaction.guild, interaction.user, panel_category)
@@ -301,7 +301,7 @@ class Ticket(commands.Cog):
 
     @app_commands.command(name="open", description="수동으로 새로운 티켓을 생성합니다.")
     async def open_ticket_cmd(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         category = interaction.channel.category if interaction.channel else None
         try:
             channel = await self.open_ticket_logic(interaction.guild, interaction.user, category)

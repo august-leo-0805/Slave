@@ -223,7 +223,7 @@ class Twitch(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         settings_cog = self.bot.get_cog("Settings")
         server_data = settings_cog.get_server_data(interaction.guild) if settings_cog else {}
@@ -291,7 +291,7 @@ class Twitch(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         rows = self.conn.execute(
             "SELECT * FROM twitch_subscriptions WHERE guild_id = ? ORDER BY created_at ASC",
@@ -336,7 +336,7 @@ class Twitch(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         cleaned = streamer_id.strip().lower()
         gid = str(interaction.guild.id)

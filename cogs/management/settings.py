@@ -276,7 +276,7 @@ class Settings(commands.Cog):
         if target == "ticket":
             ticket_cog = self.bot.get_cog("Ticket")
             if ticket_cog:
-                await interaction.response.defer(ephemeral=True)
+                await interaction.response.defer()
                 await self.delete_ticket_panel(interaction.guild)
                 panel_msg = await ticket_cog.send_ticket_panel(target_channel)
                 if panel_msg:
@@ -330,7 +330,7 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(description="❌ 텍스트 채널만 지정할 수 있습니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         success, result_msg = await role_cog.create_or_update_panel(
             guild=interaction.guild,
             panel_name=name,
@@ -393,7 +393,7 @@ class Settings(commands.Cog):
 
     @reset_group.command(name="all", description="서버의 모든 설정 및 패널을 초기화합니다.")
     async def reset_all(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         await self.delete_ticket_panel(interaction.guild)
 
         role_cog = self.bot.get_cog("RolePanel")
@@ -445,7 +445,7 @@ class Settings(commands.Cog):
         ).fetchone()
         if cur:
             if target == "ticket":
-                await interaction.response.defer(ephemeral=True)
+                await interaction.response.defer()
                 await self.delete_ticket_panel(interaction.guild)
                 self.update_server_data(
                     interaction.guild,
@@ -477,7 +477,7 @@ class Settings(commands.Cog):
             embed = self._build_setting_embed(description="❌ RolePanel Cog가 로드되지 않았습니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         success, result_msg = await role_cog.delete_panel(
             guild=interaction.guild,
             panel_name=name,

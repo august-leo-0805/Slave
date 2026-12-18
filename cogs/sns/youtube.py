@@ -14,9 +14,9 @@ class YouTube(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.api_key = os.getenv("YOUTUBE_API_KEY")
-        self.webhook_secret = os.getenv("YOUTUBE_WEBHOOK_SECRET", "")
+        self.webhook_secret = os.getenv("YOUTUBE_WEBHOOK_SECRET")
 
-        dashcloud_url = os.getenv("DASHCLOUD_BASE_URL", "https://2358006-fastapi-api.dashcloud.app").rstrip("/")
+        dashcloud_url = os.getenv("DASHCLOUD_BASE_URL").rstrip("/")
         self.callback_url = f"{dashcloud_url}/youtube/callback"
         self.hub_url = "https://pubsubhubbub.appspot.com/subscribe"
 
@@ -280,7 +280,7 @@ class YouTube(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         if not self.api_key:
             return await interaction.followup.send(
@@ -378,7 +378,7 @@ class YouTube(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         gid = str(interaction.guild.id)
         cleaned = channel.strip()
 

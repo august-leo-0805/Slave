@@ -339,7 +339,7 @@ class RolePanel(commands.Cog):
         if not isinstance(target_channel, discord.TextChannel):
             return await interaction.response.send_message("❌ 텍스트 채널만 지정할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         _, msg = await self.create_or_update_panel(interaction.guild, name, title, description, target_channel)
         await interaction.followup.send(msg, ephemeral=True)
 
@@ -353,7 +353,7 @@ class RolePanel(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
 
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         _, msg = await self.delete_panel(interaction.guild, name, delete_roles)
         await interaction.followup.send(msg, ephemeral=True)
 
