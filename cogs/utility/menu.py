@@ -38,42 +38,44 @@ class Menu(commands.Cog):
         data_dir.mkdir(parents=True, exist_ok=True)
 
         self.db_path = data_dir / "menu.db"
+        self.bot_db_path = data_dir / "bot.db"
         self.menu_file = data_dir / "menu_data.json"
 
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+
+        self.bot_conn = sqlite3.connect(self.bot_db_path, check_same_thread=False, timeout=10.0)
+        self.bot_conn.row_factory = sqlite3.Row
+
         self._init_db()
         self._migrate_json_if_needed()
 
     def cog_unload(self):
         if self.conn:
             self.conn.close()
-
-    def _build_menu_embed(self, title: str, description: str, field_name: str, field_value: str, footer_text: str, color: int = 0x808080) -> discord.Embed:
-        """메뉴 추천용 신형 임베드를 구성합니다."""
-        embed = discord.Embed(title=title, description=description, color=color)
-        embed.add_field(name=field_name, value=field_value, inline=False)
-        embed.set_footer(text=footer_text)
-        return embed
+        if self.bot_conn:
+            self.bot_conn.close()
 
     def _init_db(self):
         col_defs = ",\n                    ".join(f"{col} INTEGER NOT NULL DEFAULT 0" for col in CATEGORIES)
         with self.conn:
-            self.conn.execute("PRAGMA journal_mode=WAL;")
             self.conn.execute(f"""
                 CREATE TABLE IF NOT EXISTS menu_items (
                     menu_name TEXT PRIMARY KEY,
                     {col_defs}
                 )
             """)
-            self.conn.execute("""
+
+        self.bot_conn.execute("PRAGMA journal_mode=WAL;")
+        with self.bot_conn:
+            self.bot_conn.execute("""
                 CREATE TABLE IF NOT EXISTS menu_usage_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
                     used_at REAL NOT NULL
                 )
             """)
-            self.conn.execute("""
+            self.bot_conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_menu_usage_logs_user_time
                 ON menu_usage_logs (user_id, used_at)
             """)
@@ -85,16 +87,16 @@ class Menu(commands.Cog):
         current_time = time.time() if now is None else now
         cutoff = current_time - self.spam_window_seconds
 
-        with self.conn:
-            self.conn.execute(
+        with self.bot_conn:
+            self.bot_conn.execute(
                 "INSERT INTO menu_usage_logs (user_id, used_at) VALUES (?, ?)",
                 (user_id, current_time),
             )
-            self.conn.execute(
+            self.bot_conn.execute(
                 "DELETE FROM menu_usage_logs WHERE used_at < ?",
                 (cutoff,),
             )
-            row = self.conn.execute(
+            row = self.bot_conn.execute(
                 """
                 SELECT COUNT(*) AS cnt
                 FROM menu_usage_logs
@@ -105,6 +107,13 @@ class Menu(commands.Cog):
 
         count = int(row["cnt"]) if row else 0
         return count >= self.spam_threshold, count
+
+    def _build_menu_embed(self, title: str, description: str, field_name: str, field_value: str, footer_text: str, color: int = 0x808080) -> discord.Embed:
+        """메뉴 추천용 신형 임베드를 구성합니다."""
+        embed = discord.Embed(title=title, description=description, color=color)
+        embed.add_field(name=field_name, value=field_value, inline=False)
+        embed.set_footer(text=footer_text)
+        return embed
 
     def _set_menu_category(self, menu_name: str, column: str, enabled: bool = True):
         if column not in CATEGORIES:
