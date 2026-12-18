@@ -1,0 +1,44 @@
+{
+  "platform_alias": {
+    "kr": "kr",
+    "jp": "jp1",
+    "na": "na1",
+    "euw": "euw1",
+    "eune": "eun1",
+    "br": "br1",
+    "lan": "la1",
+    "las": "la2",
+    "tr": "tr1",
+    "ru": "ru",
+    "oc": "oc1",
+    "ph": "ph2",
+    "sg": "sg2",
+    "th": "th2",
+    "vn": "vn2"
+  },
+  "region_map": {
+    "asia": [
+      "kr",
+      "jp1"
+    ],
+    "americas": [
+      "na1",
+      "br1",
+      "la1",
+      "la2"
+    ],
+    "europe": [
+      "euw1",
+      "eun1",
+      "tr1",
+      "ru"
+    ],
+    "sea": [
+      "oc1",
+      "ph2",
+      "sg2",
+      "th2",
+      "vn2"
+    ]
+  }
+}

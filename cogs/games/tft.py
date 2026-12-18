@@ -1,10 +1,13 @@
+import json
 import os
 import re
+from pathlib import Path
+from urllib.parse import quote
+
 import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
-from urllib.parse import quote
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -15,17 +18,20 @@ class TFT(commands.Cog):
         self.bot = bot
         self.api_key = os.getenv("RIOT_API_KEY")
 
-        self.platform_alias = {
-            'kr': 'kr', 'jp': 'jp1', 'na': 'na1', 'euw': 'euw1', 'eune': 'eun1',
-            'br': 'br1', 'lan': 'la1', 'las': 'la2', 'tr': 'tr1', 'ru': 'ru',
-            'oc': 'oc1', 'ph': 'ph2', 'sg': 'sg2', 'th': 'th2', 'vn': 'vn2'
-        }
+        base_path = Path(__file__).resolve().parents[2]
+        data_dir = base_path / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
 
+        self.regions_file = data_dir / "riot_regions.json"
+
+        with self.regions_file.open("r", encoding="utf-8") as f:
+            regions_data = json.load(f)
+
+        self.platform_alias = regions_data["platform_alias"]
         self.region_map = {
-            'kr': 'asia', 'jp1': 'asia',
-            'na1': 'americas', 'br1': 'americas', 'la1': 'americas', 'la2': 'americas',
-            'euw1': 'europe', 'eun1': 'europe', 'tr1': 'europe', 'ru': 'europe',
-            'oc1': 'sea', 'ph2': 'sea', 'sg2': 'sea', 'th2': 'sea', 'vn2': 'sea'
+            platform: region
+            for region, platforms in regions_data["region_map"].items()
+            for platform in platforms
         }
 
     @property
@@ -135,28 +141,15 @@ class TFT(commands.Cog):
             return res
 
     @app_commands.command(name="tft", description="전략적 팀 전투(TFT) 전적을 조회합니다.")
-    @app_commands.choices(platform=[
-        app_commands.Choice(name="KR (한국)", value="kr"),
-        app_commands.Choice(name="NA (북미)", value="na"),
-        app_commands.Choice(name="JP (일본)", value="jp"),
-        app_commands.Choice(name="EUW (서유럽)", value="euw"),
-        app_commands.Choice(name="EUNE (북동유럽)", value="eune"),
-    ])
     @app_commands.describe(
         riot_id="라이엇 ID (생략 시 연동된 계정으로 조회)",
         user="연동 계정을 조회할 디스코드 유저 (선택사항)",
-        platform="서버 지역 (기본값: KR)",
+        platform="서버 지역 (예: kr, jp, na, euw / 생략 시 연동 계정 또는 KR)",
         force_update="캐시를 무시하고 강제 갱신 여부",
     )
-    async def tft_stats(
-        self,
-        interaction: discord.Interaction,
-        riot_id: str | None = None,
-        user: discord.Member | None = None,
-        platform: str | None = None,
-        force_update: bool = False,
-    ):
+    async def tft_stats(self, interaction: discord.Interaction, riot_id: str | None = None, user: discord.Member | None = None, platform: str | None = None, force_update: bool = False):
         await interaction.response.defer()
+        platform = (platform or "").strip() or None
 
         if not riot_id:
             account_cog = self.bot.get_cog("AccountManager")
@@ -175,7 +168,7 @@ class TFT(commands.Cog):
             if not platform:
                 platform = linked.get("sub_info") or "kr"
 
-        platform = platform or "kr"
+        platform = (platform or "kr").strip().lower() or "kr"
 
         if "#" not in riot_id:
             embed = self._build_notice_embed("💡 예시: `Hide on bush#KR1`처럼 태그(#)를 포함하여 입력해주세요.")
@@ -184,7 +177,7 @@ class TFT(commands.Cog):
         name, tag = riot_id.rsplit("#", 1)
         name, tag = name.strip(), tag.strip()
 
-        platform_code = self.platform_alias.get(platform.lower(), platform.lower())
+        platform_code = self.platform_alias.get(platform, platform)
         if platform_code not in self.region_map:
             valid_list = ", ".join(self.platform_alias.keys())
             embed = self._build_notice_embed(f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`")
@@ -227,6 +220,27 @@ class TFT(commands.Cog):
         embed = self._build_tft_profile_embed(interaction=interaction, riot_id=riot_id, platform_code=platform_code, ddragon_version=ddragon_version, icon=icon, data=data)
 
         await interaction.followup.send(embed=embed)
+
+    @tft_stats.autocomplete("platform")
+    async def tft_platform_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        current_lower = current.strip().lower()
+        choices = []
+
+        for alias, platform_code in self.platform_alias.items():
+            region = self.region_map.get(platform_code, "")
+            label = f"{alias.upper()} ({platform_code} / {region})" if region else f"{alias.upper()} ({platform_code})"
+            if (
+                current_lower
+                and current_lower not in alias.lower()
+                and current_lower not in platform_code.lower()
+                and current_lower not in region.lower()
+            ):
+                continue
+            choices.append(app_commands.Choice(name=label[:100], value=alias))
+
+        return choices[:25]
 
 
 async def setup(bot):

@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -12,7 +15,6 @@ LABELS = {
     "github": "GitHub (깃허브)"
 }
 
-
 class AccountManager(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -20,6 +22,18 @@ class AccountManager(commands.Cog):
         self.db_path = db_cog.db_path
         self.conn = db_cog.conn
         self._init_db()
+
+        self.regions_file = db_cog.data_dir / "riot_regions.json"
+
+        with self.regions_file.open("r", encoding="utf-8") as f:
+            regions_data = json.load(f)
+
+        self.platform_alias = regions_data["platform_alias"]
+        self.region_map = {
+            platform: region
+            for region, platforms in regions_data["region_map"].items()
+            for platform in platforms
+        }
 
     def _init_db(self):
         with self.conn:
@@ -82,14 +96,10 @@ class AccountManager(commands.Cog):
     link_group = app_commands.Group(name="link", description="내 디스코드 계정에 외부 계정을 연동합니다.")
 
     @link_group.command(name="riot", description="Riot 계정(LoL / TFT / 발로란트 공통)을 연동합니다.")
-    @app_commands.choices(
-        server=[
-            app_commands.Choice(name="KR (기본값)", value="kr"),
-            app_commands.Choice(name="JP", value="jp"),
-            app_commands.Choice(name="NA", value="na"),
-        ]
+    @app_commands.describe(
+        riot_id="라이엇 ID (예: Hide on bush#KR1)",
+        server="서버 지역 (예: kr, jp, na, euw / 생략 시 KR)",
     )
-    @app_commands.describe(riot_id="라이엇 ID (예: Hide on bush#KR1)", server="서버 선택 (생략 시 KR)")
     async def link_riot(self, interaction: discord.Interaction, riot_id: str, server: str = "kr"):
         await interaction.response.defer()
         cleaned_id = riot_id.strip()
@@ -101,15 +111,41 @@ class AccountManager(commands.Cog):
         if not name or not tag:
             return await interaction.followup.send("❌ Riot ID 형식이 올바르지 않습니다. `Hide on bush#KR1`처럼 입력해 주세요.", ephemeral=True)
 
+        server_key = server.strip().lower() or "kr"
+        platform_code = self.platform_alias.get(server_key, server_key)
+        if platform_code not in self.region_map:
+            valid_list = ", ".join(self.platform_alias.keys())
+            return await interaction.followup.send(f"❌ 알 수 없는 지역입니다.\n지원: `{valid_list}`", ephemeral=True)
+
         lol_cog = self.bot.get_cog("LOL")
         if lol_cog:
-            platform_code = lol_cog.platform_alias.get(server, "kr")
             res = await lol_cog.fetch_lol_data(platform_code, name, tag)
             if not res:
                 return await interaction.followup.send(f"❌ **{cleaned_id}** 라이엇 계정을 찾을 수 없습니다. 닉네임과 태그를 확인해 주세요.", ephemeral=True)
 
-        self.set_account(interaction.user.id, "riot", cleaned_id, sub_info=server)
-        await self._send_linked_embed(interaction, "riot", cleaned_id, server)
+        self.set_account(interaction.user.id, "riot", cleaned_id, sub_info=server_key)
+        await self._send_linked_embed(interaction, "riot", cleaned_id, server_key)
+
+    @link_riot.autocomplete("server")
+    async def link_riot_server_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        current_lower = current.strip().lower()
+        choices = []
+
+        for alias, platform_code in self.platform_alias.items():
+            region = self.region_map.get(platform_code, "")
+            label = f"{alias.upper()} ({platform_code} / {region})" if region else f"{alias.upper()} ({platform_code})"
+            if (
+                current_lower
+                and current_lower not in alias.lower()
+                and current_lower not in platform_code.lower()
+                and current_lower not in region.lower()
+            ):
+                continue
+            choices.append(app_commands.Choice(name=label[:100], value=alias))
+
+        return choices[:25]
 
     @link_group.command(name="er", description="이터널 리턴 계정을 연동합니다.")
     @app_commands.choices(
@@ -275,7 +311,8 @@ class AccountManager(commands.Cog):
             extra_info = ""
 
             if target_key == "riot" and cache:
-                plat = sub or "kr"
+                raw_plat = (sub or "kr").lower()
+                plat = self.platform_alias.get(raw_plat, raw_plat)
                 lol_cache = cache.get(f"lol {plat} - {acc_id}", ttl=86400)
                 val_cache = cache.get(f"valorant - {acc_id}", ttl=86400)
                 tiers = []
