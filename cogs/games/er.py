@@ -249,12 +249,17 @@ class EternalReturn(commands.Cog):
     )
     @app_commands.describe(
         nickname="조회할 유저 닉네임 (생략 시 연동된 계정으로 조회)",
-        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        user="연동 계정을 조회할 디스코드 유저 (nickname과 동시 입력 불가)",
         is_rank="랭크 조회 여부 (기본값: False / 일반전)",
         server="게임 서버 지역 (선택 사항)",
         force_update="캐시 강제 갱신 여부",
     )
     async def er_stats(self, interaction: discord.Interaction, nickname: str | None = None, user: discord.Member | None = None, is_rank: bool = False, server: str | None = None, force_update: bool = False):
+        nickname = (nickname or "").strip() or None
+        if nickname and user:
+            embed = self._build_notice_embed("❌ `nickname`과 `user` 옵션은 동시에 사용할 수 없습니다.\n둘 중 하나만 입력해 주세요.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
         await interaction.response.defer()
 
         if not nickname:

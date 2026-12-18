@@ -24,6 +24,10 @@ class PUBG(commands.Cog):
     def cache(self):
         return self.bot.get_cog("CacheManager")
 
+    def _build_notice_embed(self, description: str, color: int = 0x808080) -> discord.Embed:
+        """안내/오류용 임베드를 생성합니다."""
+        return discord.Embed(description=description, color=color)
+
     def _build_pubg_profile_embed(self, interaction: discord.Interaction, nickname: str, platform: str, actual_mode: str, is_ranked: bool, stats_content: dict) -> discord.Embed:
         """배틀그라운드 전적 조회용 신형 임베드를 구성합니다."""
         embed = discord.Embed(title=f"{nickname}'s PUBG({platform.upper()})", color=0x808080)
@@ -126,22 +130,23 @@ class PUBG(commands.Cog):
     ])
     @app_commands.describe(
         nickname="배틀그라운드 닉네임 (생략 시 연동된 계정으로 조회)",
-        user="연동 계정을 조회할 디스코드 유저 (선택사항)",
+        user="연동 계정을 조회할 디스코드 유저 (nickname과 동시 입력 불가)",
         platform="플랫폼 (기본값: steam)",
         mode="게임 모드 (기본값: squad)",
         rank="경쟁전 여부 (기본값: False)",
         force_update="캐시를 무시하고 강제 갱신 여부",
     )
-    async def pubg_stats(
-        self,
-        interaction: discord.Interaction,
-        nickname: str | None = None,
-        user: discord.Member | None = None,
-        platform: str | None = None,
-        mode: str = "squad",
-        rank: bool = False,
-        force_update: bool = False,
-    ):
+    async def pubg_stats(self, interaction: discord.Interaction, nickname: str | None = None, user: discord.Member | None = None, platform: str | None = None, mode: str = "squad", rank: bool = False, force_update: bool = False):
+        nickname = (nickname or "").strip() or None
+        if nickname and user:
+            embed = self._build_notice_embed("❌ `nickname`과 `user` 옵션은 동시에 사용할 수 없습니다.\n둘 중 하나만 입력해 주세요.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
+        is_ranked = rank
+        if is_ranked and mode != "squad":
+            embed = self._build_notice_embed("❌ 랭크 조회는 스쿼드만 가능합니다.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
         await interaction.response.defer(ephemeral=False)
 
         if not nickname:
@@ -151,21 +156,15 @@ class PUBG(commands.Cog):
 
             if not linked:
                 who = "본인" if target_member == interaction.user else f"**{target_member.display_name}**님"
-                return await interaction.followup.send(
-                    f"❌ {who}의 연동된 PUBG 계정이 없습니다.\n"
-                    "`/link` 명령어로 계정을 연동하거나 `nickname`을 직접 입력해 주세요.",
-                    ephemeral=True,
-                )
+                embed = self._build_notice_embed(
+                    f"❌ {who}의 연동된 PUBG 계정이 없습니다.\n`/link` 명령어로 계정을 연동하거나 `nickname`을 직접 입력해 주세요.")
+                return await interaction.followup.send(embed=embed, ephemeral=True)
 
             nickname = linked["account_id"]
             if not platform:
                 platform = linked.get("sub_info") or "steam"
 
         platform = platform or "steam"
-
-        is_ranked = rank
-        if is_ranked and mode != "squad":
-            return await interaction.followup.send("랭크 조회는 스쿼드만 가능합니다.", ephemeral=True)
 
         actual_mode = mode.replace("ranked_", "")
         mode_type = f"ranked-{actual_mode}" if is_ranked else actual_mode
@@ -187,7 +186,8 @@ class PUBG(commands.Cog):
                     "api_error": "❌ API 응답 오류가 발생했습니다.",
                     "no_data": f"**{nickname}**님의 {actual_mode} 데이터가 없습니다."
                 }
-                return await interaction.followup.send(error_msgs.get(error, "⚠️ 오류 발생"), ephemeral=True)
+                embed = self._build_notice_embed(error_msgs.get(error, "⚠️ 오류 발생"))
+                return await interaction.followup.send(embed=embed, ephemeral=True)
 
             stats_content = {
                 "adr": stats['adr'],

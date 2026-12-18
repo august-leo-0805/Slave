@@ -202,7 +202,18 @@ class LOL(commands.Cog):
         platform="서버 지역 (예: kr, jp, na, euw / 생략 시 연동 계정 또는 KR)",
         force_update="캐시를 무시하고 강제 갱신 여부",
     )
+    @app_commands.describe(
+        riot_id="라이엇 ID (생략 시 연동된 계정으로 조회)",
+        user="연동 계정을 조회할 디스코드 유저 (riot_id와 동시 입력 불가)",
+        platform="서버 지역 (예: kr, jp, na, euw / 생략 시 연동 계정 또는 KR)",
+        force_update="캐시를 무시하고 강제 갱신 여부",
+    )
     async def lol_stats(self, interaction: discord.Interaction, riot_id: str | None = None, user: discord.Member | None = None, platform: str | None = None, force_update: bool = False):
+        riot_id = (riot_id or "").strip() or None
+        if riot_id and user:
+            embed = self._build_notice_embed("❌ `riot_id`와 `user` 옵션은 동시에 사용할 수 없습니다.\n둘 중 하나만 입력해 주세요.")
+            return await interaction.response.send_message(embed=embed, ephemeral=True)
+
         await interaction.response.defer()
         platform = (platform or "").strip() or None
 

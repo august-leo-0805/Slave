@@ -1030,6 +1030,7 @@ class Steam(commands.Cog):
             embed = self._build_notice_embed("❌ `STEAM_API_KEY`가 설정되지 않았습니다.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
 
+        query = (query or "").strip() or None
         if query and user:
             embed = self._build_notice_embed("❌ `query`와 `user` 옵션은 동시에 사용할 수 없습니다.\n둘 중 하나만 입력해 주세요.")
             return await interaction.response.send_message(embed=embed, ephemeral=True)
